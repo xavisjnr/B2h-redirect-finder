@@ -1,4 +1,3 @@
-
 'use client';
 
 import { useState, useRef } from 'react';
@@ -7,9 +6,11 @@ const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
 function generateCode() {
   let code = '';
+
   for (let i = 0; i < 7; i++) {
     code += chars[Math.floor(Math.random() * chars.length)];
   }
+
   return code;
 }
 
@@ -20,6 +21,12 @@ export default function Home() {
   const [checkCode, setCheckCode] = useState('');
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState(null);
+
+  const [dashboardSecret, setDashboardSecret] = useState('');
+  const [history, setHistory] = useState([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+
   const timer = useRef(null);
   const seen = useRef(new Set());
 
@@ -84,6 +91,59 @@ export default function Home() {
     }
   }
 
+  async function loadHistory() {
+    if (!dashboardSecret.trim()) {
+      setHistoryError('Enter your dashboard password.');
+      return;
+    }
+
+    setLoadingHistory(true);
+    setHistoryError('');
+
+    try {
+      const response = await fetch('/api/history', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${dashboardSecret}`
+        },
+        cache: 'no-store'
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        if (response.status === 401) {
+          throw new Error('Incorrect dashboard password.');
+        }
+
+        throw new Error(data.error || 'Unable to load history.');
+      }
+
+      setHistory(data.matches || []);
+    } catch (error) {
+      setHistoryError(error.message);
+      setHistory([]);
+    } finally {
+      setLoadingHistory(false);
+    }
+  }
+
+  const sectionStyle = {
+    background: '#1f2937',
+    padding: 20,
+    borderRadius: 12,
+    marginTop: 20
+  };
+
+  const inputStyle = {
+    width: '100%',
+    padding: 13,
+    borderRadius: 7,
+    border: 'none',
+    marginBottom: 12,
+    boxSizing: 'border-box'
+  };
+
   return (
     <main style={{
       maxWidth: 650,
@@ -98,12 +158,7 @@ export default function Home() {
       <h1>28AFF Finder</h1>
       <p>Code generator and redirect checker</p>
 
-      <section style={{
-        background: '#1f2937',
-        padding: 20,
-        borderRadius: 12,
-        marginTop: 25
-      }}>
+      <section style={sectionStyle}>
         <h3>Code Generator</h3>
 
         <p>Generator status</p>
@@ -115,23 +170,24 @@ export default function Home() {
         <h1>{total.toLocaleString()}</h1>
         <p>Unique codes generated</p>
 
-        <button onClick={start} disabled={running}
-          style={{ padding: 14, marginRight: 10 }}>
+        <button
+          onClick={start}
+          disabled={running}
+          style={{ padding: 14, marginRight: 10 }}
+        >
           GO
         </button>
 
-        <button onClick={stop} disabled={!running}
-          style={{ padding: 14 }}>
+        <button
+          onClick={stop}
+          disabled={!running}
+          style={{ padding: 14 }}
+        >
           STOP
         </button>
       </section>
 
-      <section style={{
-        background: '#1f2937',
-        padding: 20,
-        borderRadius: 12,
-        marginTop: 20
-      }}>
+      <section style={sectionStyle}>
         <h3>Redirect Checker</h3>
 
         <p>Enter a known or approved test code</p>
@@ -142,13 +198,7 @@ export default function Home() {
             onChange={e => setCheckCode(e.target.value)}
             placeholder="Enter 7-character code"
             maxLength={7}
-            style={{
-              width: '100%',
-              padding: 13,
-              borderRadius: 7,
-              border: 'none',
-              marginBottom: 12
-            }}
+            style={inputStyle}
           />
 
           <button
@@ -177,6 +227,62 @@ export default function Home() {
             )}
           </div>
         )}
+      </section>
+
+      <section style={sectionStyle}>
+        <h3>Saved Match History</h3>
+
+        <p>Enter your dashboard password to view saved matches.</p>
+
+        <input
+          type="password"
+          value={dashboardSecret}
+          onChange={e => setDashboardSecret(e.target.value)}
+          placeholder="Dashboard password"
+          autoComplete="current-password"
+          style={inputStyle}
+        />
+
+        <button
+          onClick={loadHistory}
+          disabled={loadingHistory}
+          style={{ padding: 14 }}
+        >
+          {loadingHistory ? 'Loading...' : 'LOAD HISTORY'}
+        </button>
+
+        {historyError && (
+          <p style={{ color: '#f87171', marginTop: 15 }}>
+            {historyError}
+          </p>
+        )}
+
+        {!historyError && history.length === 0 && (
+          <p style={{ color: '#fbbf24', marginTop: 15 }}>
+            No saved matches to display.
+          </p>
+        )}
+
+        {history.map(item => (
+          <div
+            key={item.id}
+            style={{
+              borderTop: '1px solid #374151',
+              paddingTop: 12,
+              marginTop: 12,
+              overflowWrap: 'anywhere'
+            }}
+          >
+            <p><strong>Code:</strong> {item.code}</p>
+            <p><strong>Destination:</strong> {item.destination}</p>
+            <p>
+              <strong>Found:</strong>{' '}
+              {item.found_at
+                ? new Date(item.found_at).toLocaleString()
+                : 'Date unavailable'}
+            </p>
+          </div>
+        ))}
       </section>
 
       <h3>Generated Codes</h3>
