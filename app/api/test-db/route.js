@@ -6,7 +6,7 @@ export async function GET() {
 
     const result = await sql`
       INSERT INTO matches (code, destination)
-      VALUES ('APITEST1', 'https://example.com/vercel-test')
+      VALUES ('APIST02', 'https://example.com/vercel-test')
       ON CONFLICT (code) DO NOTHING
       RETURNING code, destination
     `;
