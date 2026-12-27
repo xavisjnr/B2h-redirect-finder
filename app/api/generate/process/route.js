@@ -24,7 +24,7 @@ export async function POST(request) {
 
   try {
     const body = await request.json();
-    jobId = body.jobId;
+    jobId = Number(body.jobId);
 
     if (!Number.isSafeInteger(jobId) || jobId < 1) {
       return Response.json(
