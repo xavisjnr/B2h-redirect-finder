@@ -1,20 +1,6 @@
 import { neon } from '@neondatabase/serverless';
-import { randomInt } from 'node:crypto';
 
 const sql = neon(process.env.DATABASE_URL);
-
-const CHARS =
-  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-
-function generateCode() {
-  let code = '';
-
-  for (let i = 0; i < 7; i++) {
-    code += CHARS[randomInt(CHARS.length)];
-  }
-
-  return code;
-}
 
 export async function POST(request) {
   try {
@@ -27,7 +13,7 @@ export async function POST(request) {
           generated_count,
           status
         )
-        VALUES (1000000, 0, 'pending')
+        VALUES (NULL, 0, 'pending')
         RETURNING id, target_count, generated_count, status
       `;
 
