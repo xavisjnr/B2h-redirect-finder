@@ -4,7 +4,9 @@ const sql = neon(process.env.DATABASE_URL);
 
 export async function PATCH(request) {
   try {
-    const { jobId, action } = await request.json();
+    const body = await request.json();
+    const jobId = Number(body.jobId);
+    const action = body.action;
 
     if (!Number.isSafeInteger(jobId) || jobId < 1) {
       return Response.json(
@@ -20,19 +22,27 @@ export async function PATCH(request) {
       );
     }
 
-    const status = action === 'pause' ? 'paused' : 'running';
+    let jobs;
 
-    const jobs = await sql`
-      UPDATE generation_jobs
-      SET status = ${status}
-      WHERE id = ${jobId}
-        AND (
-          (${action} = 'pause' AND status = 'running')
-          OR
-          (${action} = 'resume' AND status = 'paused')
-        )
-      RETURNING id, target_count, generated_count, status
-    `;
+    if (action === 'pause') {
+      jobs = await sql`
+        UPDATE generation_jobs
+        SET status = 'paused',
+            lock_token = NULL,
+            locked_until = NULL
+        WHERE id = ${jobId}
+          AND status IN ('pending', 'running')
+        RETURNING id, target_count, generated_count, status
+      `;
+    } else {
+      jobs = await sql`
+        UPDATE generation_jobs
+        SET status = 'running'
+        WHERE id = ${jobId}
+          AND status = 'paused'
+        RETURNING id, target_count, generated_count, status
+      `;
+    }
 
     if (!jobs.length) {
       return Response.json(
