@@ -1,6 +1,13 @@
 
 import { neon } from '@neondatabase/serverless';
 
+const headers = {
+  'Cache-Control': 'no-store'
+};
+
+const validCode = code =>
+  typeof code === 'string' && /^[A-Za-z0-9]{7}$/.test(code);
+
 export async function GET() {
   try {
     const sql = neon(process.env.DATABASE_URL);
@@ -12,12 +19,16 @@ export async function GET() {
       ORDER BY created_at ASC
     `;
 
-    return Response.json({ success: true, queue });
+    return Response.json(
+      { success: true, queue },
+      { headers }
+    );
   } catch (error) {
     console.error('Queue retrieval error:', error);
+
     return Response.json(
       { error: 'Unable to retrieve queue' },
-      { status: 500 }
+      { status: 500, headers }
     );
   }
 }
@@ -29,11 +40,11 @@ export async function POST(request) {
     if (
       !Array.isArray(codes) ||
       codes.length > 500 ||
-      !codes.every(code => /^[A-Za-z0-9]{7}$/.test(code))
+      !codes.every(validCode)
     ) {
       return Response.json(
         { error: 'Invalid code list. Maximum 500 codes.' },
-        { status: 400 }
+        { status: 400, headers }
       );
     }
 
@@ -42,22 +53,23 @@ export async function POST(request) {
     const result = await sql`
       INSERT INTO code_queue (code)
       SELECT item.code
-      FROM jsonb_to_recordset(${JSON.stringify(
-        codes.map(code => ({ code }))
-      )}::jsonb) AS item(code VARCHAR(7))
+      FROM jsonb_to_recordset(
+        ${JSON.stringify(codes.map(code => ({ code })))}::jsonb
+      ) AS item(code VARCHAR(7))
       ON CONFLICT (code) DO NOTHING
       RETURNING code
     `;
 
-    return Response.json({
-      success: true,
-      saved: result.length
-    });
+    return Response.json(
+      { success: true, saved: result.length },
+      { headers }
+    );
   } catch (error) {
     console.error('Queue save error:', error);
+
     return Response.json(
       { error: 'Unable to save queue' },
-      { status: 500 }
+      { status: 500, headers }
     );
   }
 }
@@ -66,34 +78,34 @@ export async function PATCH(request) {
   try {
     const { code, status } = await request.json();
 
-    if (
-      !/^[A-Za-z0-9]{7}$/.test(code || '') ||
-      !['pending', 'processed'].includes(status)
-    ) {
+    if (!validCode(code) || status !== 'processed') {
       return Response.json(
         { error: 'Invalid code or status' },
-        { status: 400 }
+        { status: 400, headers }
       );
     }
 
     const sql = neon(process.env.DATABASE_URL);
 
-    await sql`
+    const result = await sql`
       UPDATE code_queue
-      SET status = ${status},
-          processed_at = CASE
-            WHEN ${status} = 'processed' THEN NOW()
-            ELSE NULL
-          END
+      SET status = 'processed',
+          processed_at = NOW()
       WHERE code = ${code}
+        AND status = 'pending'
+      RETURNING code
     `;
 
-    return Response.json({ success: true });
+    return Response.json(
+      { success: true, updated: result.length },
+      { headers }
+    );
   } catch (error) {
     console.error('Queue update error:', error);
+
     return Response.json(
       { error: 'Unable to update queue' },
-      { status: 500 }
+      { status: 500, headers }
     );
   }
 }
@@ -101,6 +113,14 @@ export async function PATCH(request) {
 export async function DELETE(request) {
   try {
     const { code } = await request.json();
+
+    if (code !== undefined && !validCode(code)) {
+      return Response.json(
+        { error: 'Invalid code' },
+        { status: 400, headers }
+      );
+    }
+
     const sql = neon(process.env.DATABASE_URL);
 
     if (code) {
@@ -116,12 +136,16 @@ export async function DELETE(request) {
       `;
     }
 
-    return Response.json({ success: true });
+    return Response.json(
+      { success: true },
+      { headers }
+    );
   } catch (error) {
     console.error('Queue deletion error:', error);
+
     return Response.json(
-      { error: 'Unable to clear queue' },
-      { status: 500 }
+      { error: 'Unable to delete queue entries' },
+      { status: 500, headers }
     );
   }
 }
