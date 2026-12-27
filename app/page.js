@@ -4,112 +4,52 @@
 import { useState, useRef, useEffect } from 'react';
 import AccountControls from '../components/AccountControls';
 
-const chars =
-  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-
-function generateCode() {
-  let code = '';
-
-  for (let i = 0; i < 7; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
-  }
-
-  return code;
-}
-
 export default function Home() {
+  const [job, setJob] = useState(null);
   const [running, setRunning] = useState(false);
-  const [total, setTotal] = useState(0);
-  const [checkedCount, setCheckedCount] = useState(0);
-  const [matchCount, setMatchCount] = useState(0);
-  const [failedCount, setFailedCount] = useState(0);
-
-  const [queue, setQueue] = useState([]);
-  const [checkCode, setCheckCode] = useState('');
-  const [checking, setChecking] = useState(false);
-  const [result, setResult] = useState(null);
-
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
   const [history, setHistory] = useState([]);
-  const [loadingHistory, setLoadingHistory] = useState(false);
   const [historyError, setHistoryError] = useState('');
+  const [loadingHistory, setLoadingHistory] = useState(false);
 
-  const [queueLoading, setQueueLoading] = useState(true);
-  const [queueError, setQueueError] = useState('');
+  const runningRef = useRef(false);
+  const jobRef = useRef(null);
 
-  const timer = useRef(null);
-  const seen = useRef(new Set());
-
-  async function logActivity(event_type, code = null, details = '') {
-    try {
-      await fetch('/api/activity', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ event_type, code, details })
-      });
-    } catch (error) {
-      console.error('Activity logging error:', error);
-    }
+  function updateJob(nextJob) {
+    jobRef.current = nextJob;
+    setJob(nextJob);
   }
 
-  async function loadQueue() {
-    setQueueLoading(true);
-    setQueueError('');
-
-    try {
-      const response = await fetch('/api/queue', {
-        cache: 'no-store'
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || 'Unable to load queue');
-      }
-
-      const savedQueue = (data.queue || []).map(item => item.code);
-
-      savedQueue.forEach(code => seen.current.add(code));
-      setQueue(savedQueue);
-    } catch (error) {
-      setQueueError(error.message);
-    } finally {
-      setQueueLoading(false);
-    }
-  }
-
-  async function saveQueueCodes(newCodes) {
-    try {
-      const response = await fetch('/api/queue', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ codes: newCodes })
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || 'Unable to save generated codes');
-      }
-
-      return true;
-    } catch (error) {
-      console.error('Queue save error:', error);
-      setQueueError(error.message);
-      return false;
-    }
-  }
-
-  async function updateQueueStatus(code) {
-    const response = await fetch('/api/queue', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code, status: 'processed' })
+  async function requestJSON(url, options = {}) {
+    const response = await fetch(url, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+      },
+      cache: 'no-store'
     });
 
     const data = await response.json();
 
     if (!response.ok) {
-      throw new Error(data.error || 'Unable to update queue');
+      throw new Error(data.error || 'Request failed');
+    }
+
+    return data;
+  }
+
+  async function loadProgress() {
+    try {
+      const data = await requestJSON('/api/generate', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'progress' })
+      });
+
+      if (data.job) updateJob(data.job);
+    } catch (err) {
+      setError(err.message);
     }
   }
 
@@ -118,209 +58,136 @@ export default function Home() {
     setHistoryError('');
 
     try {
-      const response = await fetch('/api/history', {
-        cache: 'no-store'
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || 'Unable to load history');
-      }
-
+      const data = await requestJSON('/api/history');
       setHistory(data.matches || []);
-    } catch (error) {
-      setHistoryError(error.message);
+    } catch (err) {
+      setHistoryError(err.message);
     } finally {
       setLoadingHistory(false);
     }
   }
 
-  async function removeSavedCode(code) {
-    const response = await fetch('/api/queue', {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code })
-    });
+  async function processLoop(jobId) {
+    if (runningRef.current) return;
 
-    if (!response.ok) {
-      throw new Error('Unable to remove code from database');
-    }
-  }
-
-  async function clearSavedQueue() {
-    const response = await fetch('/api/queue', {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({})
-    });
-
-    if (!response.ok) {
-      throw new Error('Unable to clear database queue');
-    }
-  }
-
-  function start() {
-    if (timer.current) return;
-
+    runningRef.current = true;
     setRunning(true);
-    setQueueError('');
+    setError('');
 
-    logActivity('generated', null, 'Generator started');
+    try {
+      while (runningRef.current) {
+        const data = await requestJSON('/api/generate/process', {
+          method: 'POST',
+          body: JSON.stringify({ jobId })
+        });
 
-    timer.current = setInterval(async () => {
-      const batch = [];
-      const batchSet = new Set();
+        if (data.job) updateJob(data.job);
 
-      for (let i = 0; i < 10; i++) {
-        const code = generateCode();
-
-        if (!seen.current.has(code) && !batchSet.has(code)) {
-          batchSet.add(code);
-          batch.push(code);
+        if (data.completed || data.job?.status === 'completed') {
+          runningRef.current = false;
+          break;
         }
+
+        if (data.job?.status === 'paused') {
+          runningRef.current = false;
+          break;
+        }
+
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }
+    } catch (err) {
+      setError(err.message);
+      runningRef.current = false;
+    } finally {
+      runningRef.current = false;
+      setRunning(false);
+      await loadProgress();
+    }
+  }
+
+  async function createJob() {
+    if (loading || running) return;
+
+    setLoading(true);
+    setError('');
+
+    try {
+      const data = await requestJSON('/api/generate', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'create' })
+      });
+
+      updateJob(data.job);
+      processLoop(data.job.id);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function resumeJob() {
+    if (!job || loading || running) return;
+
+    setLoading(true);
+    setError('');
+
+    try {
+      if (job.status === 'paused') {
+        const data = await requestJSON('/api/generate/control', {
+          method: 'PATCH',
+          body: JSON.stringify({
+            jobId: job.id,
+            action: 'resume'
+          })
+        });
+
+        updateJob(data.job);
       }
 
-      if (!batch.length) return;
-
-      const saved = await saveQueueCodes(batch);
-
-      if (!saved) return;
-
-      batch.forEach(code => seen.current.add(code));
-
-      setQueue(old => [
-        ...batch.filter(code => !old.includes(code)),
-        ...old
-      ]);
-
-      setTotal(old => old + batch.length);
-
-      logActivity(
-        'generated',
-        null,
-        `${batch.length} new codes generated and saved`
-      );
-    }, 1000);
+      processLoop(job.id);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
   }
 
-  function stop() {
-    if (timer.current) {
-      clearInterval(timer.current);
-      timer.current = null;
-    }
+  async function pauseJob() {
+    if (!job || !running) return;
 
+    runningRef.current = false;
     setRunning(false);
-    logActivity('generated', null, 'Generator stopped');
+
+    try {
+      const data = await requestJSON('/api/generate/control', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          jobId: job.id,
+          action: 'pause'
+        })
+      });
+
+      updateJob(data.job);
+    } catch (err) {
+      setError(err.message);
+    }
   }
 
   useEffect(() => {
-    loadQueue();
+    loadProgress();
     loadHistory();
 
     return () => {
-      if (timer.current) {
-        clearInterval(timer.current);
-      }
+      runningRef.current = false;
     };
   }, []);
 
-  function useCode(code) {
-    setCheckCode(code);
-    setResult(null);
-  }
-
-  async function removeCode(code) {
-    try {
-      await removeSavedCode(code);
-      setQueue(old => old.filter(item => item !== code));
-
-      logActivity('queue_removed', code, 'Code removed from queue');
-    } catch (error) {
-      setQueueError(error.message);
-    }
-  }
-
-  async function clearQueue() {
-    try {
-      await clearSavedQueue();
-
-      const count = queue.length;
-      setQueue([]);
-
-      logActivity(
-        'queue_cleared',
-        null,
-        `${count} pending codes cleared`
-      );
-    } catch (error) {
-      setQueueError(error.message);
-    }
-  }
-
-  async function checkRedirect(event) {
-    event.preventDefault();
-
-    if (!/^[A-Za-z0-9]{7}$/.test(checkCode)) {
-      setResult({ error: 'Enter a valid 7-character code.' });
-      return;
-    }
-
-    if (checking) return;
-
-    const code = checkCode;
-
-    setChecking(true);
-    setResult(null);
-
-    try {
-      const response = await fetch('/api/check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code })
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || 'Unable to check code');
-      }
-
-      setCheckedCount(old => old + 1);
-      setResult(data);
-
-      await logActivity('checked', code, 'Redirect check completed');
-
-      await updateQueueStatus(code);
-      setQueue(old => old.filter(item => item !== code));
-
-      if (data.match === '28aff') {
-        setMatchCount(old => old + 1);
-
-        await logActivity('match', code, 'Confirmed 28AFF match');
-
-        await loadHistory();
-
-        fetch('/api/notify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            code,
-            destination: data.result.destination
-          })
-        }).catch(error => {
-          console.error('Notification request failed:', error);
-        });
-      }
-    } catch (error) {
-      setFailedCount(old => old + 1);
-      setResult({ error: error.message });
-
-      await logActivity('failed', code, error.message);
-    } finally {
-      setChecking(false);
-    }
-  }
+  const generated = Number(job?.generated_count || 0);
+  const target = Number(job?.target_count || 1000000);
+  const percentage = target
+    ? Math.min(100, (generated / target) * 100)
+    : 0;
 
   const sectionStyle = {
     background: '#1f2937',
@@ -329,13 +196,13 @@ export default function Home() {
     marginTop: 20
   };
 
-  const inputStyle = {
-    width: '100%',
+  const buttonStyle = {
     padding: 13,
     borderRadius: 7,
     border: 'none',
-    marginBottom: 12,
-    boxSizing: 'border-box'
+    marginRight: 8,
+    marginTop: 8,
+    cursor: 'pointer'
   };
 
   return (
@@ -350,163 +217,96 @@ export default function Home() {
       borderRadius: 15
     }}>
       <h1>Theoracle</h1>
-      <p>Code generator and redirect checker</p>
+      <p>Code generation and redirect management</p>
 
       <section style={sectionStyle}>
-        <h3>Activity Monitor</h3>
-
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(2, 1fr)',
-          gap: 15
-        }}>
-          <div>
-            <h2>{total.toLocaleString()}</h2>
-            <p>Generated this session</p>
-          </div>
-
-          <div>
-            <h2>{queue.length.toLocaleString()}</h2>
-            <p>Waiting in queue</p>
-          </div>
-
-          <div>
-            <h2>{checkedCount.toLocaleString()}</h2>
-            <p>Checked this session</p>
-          </div>
-
-          <div>
-            <h2 style={{ color: '#4ade80' }}>
-              {matchCount.toLocaleString()}
-            </h2>
-            <p>Confirmed matches</p>
-          </div>
-
-          <div>
-            <h2 style={{ color: '#f87171' }}>
-              {failedCount.toLocaleString()}
-            </h2>
-            <p>Failed checks</p>
-          </div>
-        </div>
-      </section>
-
-      <section style={sectionStyle}>
-        <h3>Code Generator</h3>
+        <h3>Generation Monitor</h3>
 
         <h2 style={{
-          color: running ? '#4ade80' : '#fbbf24'
+          color: job?.status === 'completed'
+            ? '#4ade80'
+            : running ? '#4ade80' : '#fbbf24'
         }}>
-          {running ? 'RUNNING' : 'STOPPED'}
+          {running ? 'RUNNING' : (job?.status || 'NO JOB').toUpperCase()}
         </h2>
 
-        <button onClick={start} disabled={running}
-          style={{ padding: 14, marginRight: 10 }}>
-          GO
-        </button>
-
-        <button onClick={stop} disabled={!running}
-          style={{ padding: 14 }}>
-          STOP
-        </button>
-      </section>
-
-      <section style={sectionStyle}>
-        <h3>Redirect Checker</h3>
-        <p>Enter a known or approved test code</p>
-
-        <form onSubmit={checkRedirect}>
-          <input
-            value={checkCode}
-            onChange={event => setCheckCode(event.target.value)}
-            placeholder="Enter 7-character code"
-            maxLength={7}
-            style={inputStyle}
-          />
-
-          <button type="submit" disabled={checking}
-            style={{ padding: 14 }}>
-            {checking ? 'Checking...' : 'CHECK REDIRECT'}
-          </button>
-        </form>
-
-        {result && (
-          <div style={{ marginTop: 18, overflowWrap: 'anywhere' }}>
-            {result.error ? (
-              <p style={{ color: '#f87171' }}>{result.error}</p>
-            ) : result.match === '28aff' ? (
-              <>
-                <h3 style={{ color: '#4ade80' }}>
-                  28AFF MATCH FOUND
-                </h3>
-                <p>Code: {checkCode}</p>
-                <p>Destination: {result.result.destination}</p>
-              </>
-            ) : (
-              <p style={{ color: '#fbbf24' }}>
-                No 28AFF match found for this code.
-              </p>
-            )}
-          </div>
-        )}
-      </section>
-
-      <section style={sectionStyle}>
-        <h3>Code Queue ({queue.length})</h3>
-
-        {queueLoading && <p>Loading saved queue...</p>}
-
-        {queueError && (
-          <p style={{ color: '#f87171' }}>{queueError}</p>
-        )}
-
-        <button onClick={clearQueue} disabled={queue.length === 0}
-          style={{ padding: 10, marginBottom: 12 }}>
-          CLEAR QUEUE
-        </button>
-
-        <button onClick={loadQueue} disabled={queueLoading}
-          style={{ padding: 10, marginLeft: 8 }}>
-          REFRESH QUEUE
-        </button>
+        <div style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          marginTop: 20
+        }}>
+          <strong>{generated.toLocaleString()}</strong>
+          <strong>{target.toLocaleString()}</strong>
+        </div>
 
         <div style={{
-          maxHeight: 300,
-          overflowY: 'auto',
-          background: '#111827',
-          padding: 12,
-          borderRadius: 8
+          background: '#374151',
+          height: 13,
+          borderRadius: 10,
+          overflow: 'hidden',
+          marginTop: 10
         }}>
-          {queue.length === 0 ? (
-            <p>No codes waiting in queue.</p>
-          ) : (
-            queue.map(code => (
-              <div key={code} style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 8,
-                borderBottom: '1px solid #374151',
-                padding: '9px 0'
-              }}>
-                <strong>{code}</strong>
-
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button onClick={() => useCode(code)}>USE</button>
-                  <button onClick={() => removeCode(code)}>REMOVE</button>
-                </div>
-              </div>
-            ))
-          )}
+          <div style={{
+            width: `${percentage}%`,
+            height: '100%',
+            background: '#22c55e',
+            transition: 'width 0.3s'
+          }} />
         </div>
+
+        <p>{percentage.toFixed(2)}% completed</p>
+
+        <p>Job ID: {job?.id || 'Not created'}</p>
+
+        <button
+          onClick={createJob}
+          disabled={loading || running || (
+            job && job.status !== 'completed'
+          )}
+          style={buttonStyle}
+        >
+          {loading ? 'PLEASE WAIT...' : 'NEW GENERATION JOB'}
+        </button>
+
+        <button
+          onClick={resumeJob}
+          disabled={loading || running || !job ||
+            !['pending', 'paused', 'running'].includes(job.status)}
+          style={buttonStyle}
+        >
+          {running ? 'RUNNING...' : 'START / RESUME'}
+        </button>
+
+        <button
+          onClick={pauseJob}
+          disabled={!running}
+          style={buttonStyle}
+        >
+          PAUSE
+        </button>
+
+        <button
+          onClick={loadProgress}
+          disabled={loading}
+          style={buttonStyle}
+        >
+          REFRESH
+        </button>
+
+        {error && (
+          <p style={{ color: '#f87171' }}>{error}</p>
+        )}
       </section>
 
       <section style={sectionStyle}>
         <h3>Saved Match History</h3>
 
-        <button onClick={loadHistory} disabled={loadingHistory}
-          style={{ padding: 14 }}>
-          {loadingHistory ? 'Loading...' : 'REFRESH HISTORY'}
+        <button
+          onClick={loadHistory}
+          disabled={loadingHistory}
+          style={buttonStyle}
+        >
+          {loadingHistory ? 'LOADING...' : 'REFRESH HISTORY'}
         </button>
 
         {historyError && (
@@ -539,7 +339,7 @@ export default function Home() {
       </section>
 
       <p style={{ color: '#fbbf24', marginTop: 20 }}>
-        Generated codes are saved in the database queue.
+        Generated test codes are stored separately in Neon.
       </p>
 
       <AccountControls />
