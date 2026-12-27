@@ -45,7 +45,7 @@ export async function POST(request) {
           locked_until IS NULL
           OR locked_until < NOW()
         )
-      RETURNING id, target_count, generated_count, status
+      RETURNING id, generated_count, status
     `;
 
     if (!locked.length) {
@@ -65,14 +65,6 @@ export async function POST(request) {
         );
       }
 
-      if (job.status === 'completed') {
-        return Response.json({
-          success: true,
-          completed: true,
-          job
-        });
-      }
-
       if (job.status === 'paused') {
         return Response.json(
           { error: 'Generation job is paused' },
@@ -81,40 +73,15 @@ export async function POST(request) {
       }
 
       return Response.json(
-        { error: 'This job is already being processed' },
+        { error: 'Job is already being processed' },
         { status: 409 }
       );
     }
 
     const job = locked[0];
-
-    const remaining =
-      Number(job.target_count) - Number(job.generated_count);
-
-    const amount = Math.min(CHUNK_SIZE, remaining);
-
-    if (amount <= 0) {
-      const completed = await sql`
-        UPDATE generation_jobs
-        SET status = 'completed',
-            completed_at = NOW(),
-            lock_token = NULL,
-            locked_until = NULL
-        WHERE id = ${jobId}
-          AND lock_token = ${token}
-        RETURNING id, target_count, generated_count, status
-      `;
-
-      return Response.json({
-        success: true,
-        completed: true,
-        job: completed[0]
-      });
-    }
-
     const codes = new Set();
 
-    while (codes.size < amount) {
+    while (codes.size < CHUNK_SIZE) {
       codes.add(generateCode());
     }
 
@@ -140,20 +107,7 @@ export async function POST(request) {
       UPDATE generation_jobs
       SET generated_count = generated_count +
             (SELECT COUNT(*) FROM inserted),
-          status = CASE
-            WHEN generated_count +
-              (SELECT COUNT(*) FROM inserted) >= target_count
-            THEN 'completed'
-            WHEN status = 'paused'
-            THEN 'paused'
-            ELSE 'running'
-          END,
-          completed_at = CASE
-            WHEN generated_count +
-              (SELECT COUNT(*) FROM inserted) >= target_count
-            THEN NOW()
-            ELSE NULL
-          END,
+          status = 'running',
           lock_token = NULL,
           locked_until = NULL
       WHERE id = ${jobId}
@@ -172,6 +126,7 @@ export async function POST(request) {
       success: true,
       inserted: Number(updated[0].generated_count) -
         Number(job.generated_count),
+      completed: false,
       job: updated[0]
     });
 
