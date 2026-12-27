@@ -10,7 +10,8 @@ import {
 
 export async function POST(request) {
   try {
-    const { username, password } = await request.json();
+    const body = await request.json();
+    const { username, password } = body;
 
     if (
       typeof username !== 'string' ||
@@ -26,7 +27,9 @@ export async function POST(request) {
 
     if (!/^[a-z0-9_]{3,30}$/.test(normalizedUsername)) {
       return NextResponse.json(
-        { error: 'Username must be 3–30 characters using letters, numbers or underscores' },
+        {
+          error: 'Username must be 3–30 characters using letters, numbers or underscores'
+        },
         { status: 400 }
       );
     }
@@ -38,9 +41,12 @@ export async function POST(request) {
       );
     }
 
+    const reservedUsername =
+      process.env.DASHBOARD_USER?.trim().toLowerCase();
+
     if (
-      normalizedUsername ===
-      process.env.DASHBOARD_USER?.trim().toLowerCase()
+      reservedUsername &&
+      normalizedUsername === reservedUsername
     ) {
       return NextResponse.json(
         { error: 'This username is reserved' },
@@ -51,7 +57,8 @@ export async function POST(request) {
     const sql = neon(process.env.DATABASE_URL);
 
     const existing = await sql`
-      SELECT id FROM users
+      SELECT id
+      FROM users
       WHERE username = ${normalizedUsername}
       LIMIT 1
     `;
@@ -65,10 +72,12 @@ export async function POST(request) {
 
     const passwordHash = await bcrypt.hash(password, 12);
 
-    // A unique registration slot prevents concurrent registrations
-    // from exceeding the seven-account limit.
-    const created = await sql`
-      WITH available_slot AS (
+    let created = [];
+
+    // Retry slot allocation if another registration
+    // claims the same slot at the same time.
+    for (let attempt = 0; attempt < 7; attempt++) {
+      const available = await sql`
         SELECT slots.slot
         FROM generate_series(1, 7) AS slots(slot)
         WHERE NOT EXISTS (
@@ -78,26 +87,55 @@ export async function POST(request) {
         )
         ORDER BY slots.slot
         LIMIT 1
-      )
-      INSERT INTO users (
-        username,
-        password_hash,
-        role,
-        registration_slot
-      )
-      SELECT
-        ${normalizedUsername},
-        ${passwordHash},
-        'user',
-        slot
-      FROM available_slot
-      ON CONFLICT DO NOTHING
-      RETURNING id, username, role
-    `;
+      `;
+
+      if (!available.length) {
+        break;
+      }
+
+      const slot = available[0].slot;
+
+      created = await sql`
+        INSERT INTO users (
+          username,
+          password_hash,
+          role,
+          registration_slot
+        )
+        VALUES (
+          ${normalizedUsername},
+          ${passwordHash},
+          'user',
+          ${slot}
+        )
+        ON CONFLICT DO NOTHING
+        RETURNING id, username, role
+      `;
+
+      if (created.length) {
+        break;
+      }
+    }
 
     if (!created.length) {
+      const usernameCheck = await sql`
+        SELECT id
+        FROM users
+        WHERE username = ${normalizedUsername}
+        LIMIT 1
+      `;
+
+      if (usernameCheck.length) {
+        return NextResponse.json(
+          { error: 'Username is already taken' },
+          { status: 409 }
+        );
+      }
+
       return NextResponse.json(
-        { error: 'All 7 registration slots are occupied. Registration is closed.' },
+        {
+          error: 'All 7 registration slots are occupied. Registration is closed.'
+        },
         { status: 409 }
       );
     }
