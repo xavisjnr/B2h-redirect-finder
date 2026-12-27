@@ -8,6 +8,12 @@ export default function Home() {
   const [running, setRunning] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const [code, setCode] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [checkResult, setCheckResult] = useState(null);
+  const [checkError, setCheckError] = useState('');
+
   const [history, setHistory] = useState([]);
   const [historyError, setHistoryError] = useState('');
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -89,11 +95,7 @@ export default function Home() {
 
         if (data.job) updateJob(data.job);
 
-        if (data.job?.status === 'paused') {
-          break;
-        }
-
-        if (data.completed) {
+        if (data.job?.status === 'paused' || data.completed) {
           break;
         }
 
@@ -147,7 +149,6 @@ export default function Home() {
       }
 
       processLoop(currentJob.id);
-
     } catch (err) {
       setError(err.message);
     } finally {
@@ -179,6 +180,54 @@ export default function Home() {
     }
   }
 
+  async function checkCode(event) {
+    event.preventDefault();
+
+    const cleanCode = code.trim();
+
+    if (!/^[A-Za-z0-9]{7}$/.test(cleanCode)) {
+      setCheckError('Enter a valid 7-character code.');
+      setCheckResult(null);
+      return;
+    }
+
+    setChecking(true);
+    setCheckError('');
+    setCheckResult(null);
+
+    try {
+      const data = await requestJSON('/api/check', {
+        method: 'POST',
+        body: JSON.stringify({ code: cleanCode })
+      });
+
+      if (data.match === '28aff') {
+        setCheckResult({
+          match: true,
+          code: cleanCode,
+          destination: data.result?.destination
+        });
+
+        await loadHistory();
+      } else {
+        setCheckResult({
+          match: false,
+          code: cleanCode
+        });
+      }
+    } catch (err) {
+      setCheckError(err.message);
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  function clearCheck() {
+    setCode('');
+    setCheckResult(null);
+    setCheckError('');
+  }
+
   useEffect(() => {
     loadProgress();
     loadHistory();
@@ -206,6 +255,18 @@ export default function Home() {
     cursor: 'pointer'
   };
 
+  const inputStyle = {
+    width: '100%',
+    boxSizing: 'border-box',
+    padding: 13,
+    borderRadius: 7,
+    border: '1px solid #4b5563',
+    background: '#111827',
+    color: '#fff',
+    fontSize: 16,
+    marginTop: 10
+  };
+
   return (
     <main style={{
       maxWidth: 650,
@@ -231,26 +292,21 @@ export default function Home() {
             : (job?.status || 'READY').toUpperCase()}
         </h2>
 
-        <div style={{
-          marginTop: 25,
-          marginBottom: 20
+        <p style={{ color: '#9ca3af' }}>
+          TOTAL CODES GENERATED
+        </p>
+
+        <h1 style={{
+          fontSize: 38,
+          color: '#4ade80',
+          margin: '8px 0'
         }}>
-          <p style={{ color: '#9ca3af' }}>
-            TOTAL CODES GENERATED
-          </p>
+          {generated.toLocaleString()}
+        </h1>
 
-          <h1 style={{
-            fontSize: 38,
-            color: '#4ade80',
-            margin: '8px 0'
-          }}>
-            {generated.toLocaleString()}
-          </h1>
-
-          <p style={{ color: '#9ca3af' }}>
-            Batch size: 500 codes
-          </p>
-        </div>
+        <p style={{ color: '#9ca3af' }}>
+          Batch size: 500 codes
+        </p>
 
         <p>Job ID: {job?.id || 'Not created'}</p>
 
@@ -293,6 +349,92 @@ export default function Home() {
 
         {error && (
           <p style={{ color: '#f87171' }}>{error}</p>
+        )}
+      </section>
+
+      <section style={sectionStyle}>
+        <h3>Check Section</h3>
+
+        <p style={{ color: '#9ca3af' }}>
+          Enter a code to check its redirect.
+        </p>
+
+        <form onSubmit={checkCode}>
+          <input
+            type="text"
+            value={code}
+            onChange={event => {
+              setCode(event.target.value);
+              setCheckError('');
+            }}
+            placeholder="Enter 7-character code"
+            maxLength={7}
+            style={inputStyle}
+          />
+
+          <button
+            type="submit"
+            disabled={checking}
+            style={{
+              ...buttonStyle,
+              background: '#2563eb',
+              color: '#fff'
+            }}
+          >
+            {checking ? 'CHECKING...' : 'CHECK CODE'}
+          </button>
+
+          <button
+            type="button"
+            onClick={clearCheck}
+            disabled={checking}
+            style={{
+              ...buttonStyle,
+              background: '#4b5563',
+              color: '#fff'
+            }}
+          >
+            CLEAR
+          </button>
+        </form>
+
+        {checkError && (
+          <p style={{ color: '#f87171' }}>{checkError}</p>
+        )}
+
+        {checkResult && (
+          <div style={{
+            marginTop: 15,
+            padding: 15,
+            borderRadius: 8,
+            background: '#111827',
+            overflowWrap: 'anywhere'
+          }}>
+            {checkResult.match ? (
+              <>
+                <h3 style={{ color: '#4ade80' }}>
+                  MATCH FOUND
+                </h3>
+                <p>Code: {checkResult.code}</p>
+                <p>Destination:</p>
+                <a
+                  href={checkResult.destination}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: '#60a5fa' }}
+                >
+                  {checkResult.destination}
+                </a>
+              </>
+            ) : (
+              <>
+                <h3 style={{ color: '#fbbf24' }}>
+                  NO MATCH
+                </h3>
+                <p>Code: {checkResult.code}</p>
+              </>
+            )}
+          </div>
         )}
       </section>
 
