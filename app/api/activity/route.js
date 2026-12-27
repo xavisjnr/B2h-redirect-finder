@@ -50,3 +50,33 @@ export async function POST(request) {
     );
   }
 }
+
+export async function GET() {
+  try {
+    const sql = neon(process.env.DATABASE_URL);
+
+    const activities = await sql`
+      SELECT id, event_type, code, details, created_at
+      FROM activity_logs
+      ORDER BY created_at DESC
+      LIMIT 200
+    `;
+
+    return Response.json(
+      { success: true, activities },
+      {
+        headers: {
+          'Cache-Control': 'no-store'
+        }
+      }
+    );
+
+  } catch (error) {
+    console.error('Activity retrieval error:', error);
+
+    return Response.json(
+      { error: 'Unable to retrieve activity' },
+      { status: 500 }
+    );
+  }
+}
