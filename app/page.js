@@ -1,7 +1,7 @@
 
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 
 const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -19,6 +19,7 @@ export default function Home() {
   const [running, setRunning] = useState(false);
   const [total, setTotal] = useState(0);
   const [codes, setCodes] = useState([]);
+  const [queue, setQueue] = useState([]);
   const [checkCode, setCheckCode] = useState('');
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState(null);
@@ -31,7 +32,7 @@ export default function Home() {
   const seen = useRef(new Set());
 
   function start() {
-    if (running) return;
+    if (timer.current) return;
 
     setRunning(true);
 
@@ -47,15 +48,28 @@ export default function Home() {
         }
       }
 
-      setCodes(old => [...batch, ...old].slice(0, 100));
-      setTotal(old => old + batch.length);
+      if (batch.length) {
+        setCodes(old => [...batch, ...old].slice(0, 100));
+        setQueue(old => [...batch, ...old]);
+        setTotal(old => old + batch.length);
+      }
     }, 1000);
   }
 
   function stop() {
-    clearInterval(timer.current);
+    if (timer.current) {
+      clearInterval(timer.current);
+      timer.current = null;
+    }
+
     setRunning(false);
   }
+
+  useEffect(() => {
+    return () => {
+      if (timer.current) clearInterval(timer.current);
+    };
+  }, []);
 
   async function checkRedirect(event) {
     event.preventDefault();
@@ -143,7 +157,7 @@ export default function Home() {
       minHeight: '90vh',
       borderRadius: 15
     }}>
-      <h1>28AFF Finder</h1>
+      <h1>Theoracle</h1>
       <p>Code generator and redirect checker</p>
 
       <section style={sectionStyle}>
@@ -157,6 +171,9 @@ export default function Home() {
 
         <h1>{total.toLocaleString()}</h1>
         <p>Unique codes generated</p>
+
+        <h2>{queue.length.toLocaleString()}</h2>
+        <p>Codes waiting in queue</p>
 
         <button
           onClick={start}
@@ -261,27 +278,30 @@ export default function Home() {
         ))}
       </section>
 
-      <h3>Generated Codes</h3>
+      <section style={sectionStyle}>
+        <h3>Generated Codes</h3>
 
-      <div style={{
-        background: '#1f2937',
-        padding: 15,
-        borderRadius: 10,
-        maxHeight: 300,
-        overflowY: 'auto'
-      }}>
-        {codes.length === 0
-          ? 'No codes generated yet'
-          : codes.map(code => (
-              <p key={code} style={{ margin: '8px 0' }}>
-                {code}
-              </p>
-            ))
-        }
-      </div>
+        <div style={{
+          background: '#111827',
+          padding: 15,
+          borderRadius: 10,
+          maxHeight: 300,
+          overflowY: 'auto'
+        }}>
+          {codes.length === 0
+            ? 'No codes generated yet'
+            : codes.map(code => (
+                <p key={code} style={{ margin: '8px 0' }}>
+                  {code}
+                </p>
+              ))
+          }
+        </div>
+      </section>
 
       <p style={{ color: '#fbbf24', marginTop: 20 }}>
-        Generated codes are not automatically submitted for checking.
+        Generated codes are queued for controlled checking.
+        They are not automatically submitted to B2H.
       </p>
     </main>
   );
