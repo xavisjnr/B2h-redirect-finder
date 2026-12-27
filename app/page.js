@@ -1,3 +1,4 @@
+
 'use client';
 
 import { useState, useRef } from 'react';
@@ -22,7 +23,6 @@ export default function Home() {
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState(null);
 
-  const [dashboardSecret, setDashboardSecret] = useState('');
   const [history, setHistory] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historyError, setHistoryError] = useState('');
@@ -92,30 +92,18 @@ export default function Home() {
   }
 
   async function loadHistory() {
-    if (!dashboardSecret.trim()) {
-      setHistoryError('Enter your dashboard password.');
-      return;
-    }
-
     setLoadingHistory(true);
     setHistoryError('');
 
     try {
       const response = await fetch('/api/history', {
         method: 'GET',
-        headers: {
-          Authorization: `Bearer ${dashboardSecret}`
-        },
         cache: 'no-store'
       });
 
       const data = await response.json();
 
       if (!response.ok) {
-        if (response.status === 401) {
-          throw new Error('Incorrect dashboard password.');
-        }
-
         throw new Error(data.error || 'Unable to load history.');
       }
 
@@ -189,7 +177,6 @@ export default function Home() {
 
       <section style={sectionStyle}>
         <h3>Redirect Checker</h3>
-
         <p>Enter a known or approved test code</p>
 
         <form onSubmit={checkRedirect}>
@@ -231,17 +218,6 @@ export default function Home() {
 
       <section style={sectionStyle}>
         <h3>Saved Match History</h3>
-
-        <p>Enter your dashboard password to view saved matches.</p>
-
-        <input
-          type="password"
-          value={dashboardSecret}
-          onChange={e => setDashboardSecret(e.target.value)}
-          placeholder="Dashboard password"
-          autoComplete="current-password"
-          style={inputStyle}
-        />
 
         <button
           onClick={loadHistory}
