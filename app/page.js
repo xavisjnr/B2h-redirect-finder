@@ -16,6 +16,10 @@ function generateCode() {
 export default function Home() {
   const [running, setRunning] = useState(false);
   const [total, setTotal] = useState(0);
+  const [checkedCount, setCheckedCount] = useState(0);
+  const [matchCount, setMatchCount] = useState(0);
+  const [failedCount, setFailedCount] = useState(0);
+
   const [codes, setCodes] = useState([]);
   const [queue, setQueue] = useState([]);
   const [checkCode, setCheckCode] = useState('');
@@ -91,6 +95,7 @@ export default function Home() {
 
     setChecking(true);
     setResult(null);
+    setCheckedCount(old => old + 1);
 
     try {
       const response = await fetch('/api/check', {
@@ -106,8 +111,15 @@ export default function Home() {
       }
 
       setResult(data);
+
+      if (data.match === '28aff') {
+        setMatchCount(old => old + 1);
+        setQueue(old => old.filter(code => code !== checkCode));
+        await loadHistory();
+      }
     } catch (error) {
       setResult({ error: error.message });
+      setFailedCount(old => old + 1);
     } finally {
       setChecking(false);
     }
@@ -169,18 +181,51 @@ export default function Home() {
       <p>Code generator and redirect checker</p>
 
       <section style={sectionStyle}>
+        <h3>Activity Monitor</h3>
+
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(2, 1fr)',
+          gap: 15
+        }}>
+          <div>
+            <h2>{total.toLocaleString()}</h2>
+            <p>Generated</p>
+          </div>
+
+          <div>
+            <h2>{queue.length.toLocaleString()}</h2>
+            <p>Waiting in queue</p>
+          </div>
+
+          <div>
+            <h2>{checkedCount.toLocaleString()}</h2>
+            <p>Checked</p>
+          </div>
+
+          <div>
+            <h2 style={{ color: '#4ade80' }}>
+              {matchCount.toLocaleString()}
+            </h2>
+            <p>Confirmed matches</p>
+          </div>
+
+          <div>
+            <h2 style={{ color: '#f87171' }}>
+              {failedCount.toLocaleString()}
+            </h2>
+            <p>Failed checks</p>
+          </div>
+        </div>
+      </section>
+
+      <section style={sectionStyle}>
         <h3>Code Generator</h3>
 
         <p>Generator status</p>
         <h2 style={{ color: running ? '#4ade80' : '#fbbf24' }}>
           {running ? 'RUNNING' : 'STOPPED'}
         </h2>
-
-        <h1>{total.toLocaleString()}</h1>
-        <p>Unique codes generated</p>
-
-        <h2>{queue.length.toLocaleString()}</h2>
-        <p>Codes waiting in queue</p>
 
         <button onClick={start} disabled={running}
           style={{ padding: 14, marginRight: 10 }}>
