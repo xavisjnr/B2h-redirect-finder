@@ -1,4 +1,9 @@
+
 import { neon } from '@neondatabase/serverless';
+
+const headers = {
+  'Cache-Control': 'no-store'
+};
 
 export async function GET() {
   try {
@@ -13,18 +18,15 @@ export async function GET() {
 
     return Response.json(
       { success: true, matches },
-      {
-        headers: {
-          'Cache-Control': 'no-store'
-        }
-      }
+      { headers }
     );
+
   } catch (error) {
     console.error('History error:', error);
 
     return Response.json(
       { error: 'Unable to retrieve match history' },
-      { status: 500 }
+      { status: 500, headers }
     );
   }
 }
