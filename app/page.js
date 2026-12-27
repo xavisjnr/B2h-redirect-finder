@@ -1,3 +1,4 @@
+
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
@@ -180,6 +181,37 @@ export default function Home() {
     }
   }
 
+  async function resetGeneration() {
+    if (runningRef.current || loading) return;
+
+    if (jobRef.current && jobRef.current.status !== 'paused') {
+      setError('Pause generation before resetting.');
+      return;
+    }
+
+    const confirmed = window.confirm(
+      'Start a fresh generation session? Previously generated codes will remain saved in Neon.'
+    );
+
+    if (!confirmed) return;
+
+    setLoading(true);
+    setError('');
+
+    try {
+      const data = await requestJSON('/api/generate', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'create' })
+      });
+
+      updateJob(data.job);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function checkCode(event) {
     event.preventDefault();
 
@@ -333,6 +365,18 @@ export default function Home() {
           }}
         >
           PAUSE
+        </button>
+
+        <button
+          onClick={resetGeneration}
+          disabled={loading || running || !job || job.status === 'completed'}
+          style={{
+            ...buttonStyle,
+            background: '#d97706',
+            color: '#fff'
+          }}
+        >
+          RESET GENERATION
         </button>
 
         <button
