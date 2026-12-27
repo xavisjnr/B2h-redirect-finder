@@ -30,13 +30,58 @@ export default function Home() {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historyError, setHistoryError] = useState('');
 
+  const [activities, setActivities] = useState([]);
+  const [loadingActivity, setLoadingActivity] = useState(false);
+  const [activityError, setActivityError] = useState('');
+
   const timer = useRef(null);
   const seen = useRef(new Set());
+
+  async function logActivity(event_type, code = null, details = '') {
+    try {
+      const response = await fetch('/api/activity', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event_type, code, details })
+      });
+
+      if (!response.ok) {
+        console.error('Activity could not be saved');
+      }
+    } catch (error) {
+      console.error('Activity logging error:', error);
+    }
+  }
+
+  async function loadActivity() {
+    setLoadingActivity(true);
+    setActivityError('');
+
+    try {
+      const response = await fetch('/api/activity', {
+        method: 'GET',
+        cache: 'no-store'
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Unable to load activity');
+      }
+
+      setActivities(data.activities || []);
+    } catch (error) {
+      setActivityError(error.message);
+    } finally {
+      setLoadingActivity(false);
+    }
+  }
 
   function start() {
     if (timer.current) return;
 
     setRunning(true);
+    logActivity('generated', null, 'Generator started');
 
     timer.current = setInterval(() => {
       const batch = [];
@@ -54,6 +99,12 @@ export default function Home() {
         setCodes(old => [...batch, ...old].slice(0, 100));
         setQueue(old => [...batch, ...old]);
         setTotal(old => old + batch.length);
+
+        logActivity(
+          'generated',
+          null,
+          `${batch.length} new codes generated`
+        );
       }
     }, 1000);
   }
@@ -63,10 +114,14 @@ export default function Home() {
       clearInterval(timer.current);
       timer.current = null;
     }
+
     setRunning(false);
+    logActivity('generated', null, 'Generator stopped');
   }
 
   useEffect(() => {
+    loadActivity();
+
     return () => {
       if (timer.current) clearInterval(timer.current);
     };
@@ -79,10 +134,13 @@ export default function Home() {
 
   function removeCode(code) {
     setQueue(old => old.filter(item => item !== code));
+    logActivity('queue_removed', code, 'Code removed from queue');
   }
 
   function clearQueue() {
+    const count = queue.length;
     setQueue([]);
+    logActivity('queue_cleared', null, `${count} codes cleared from queue`);
   }
 
   async function checkRedirect(event) {
@@ -93,9 +151,10 @@ export default function Home() {
       return;
     }
 
+    if (checking) return;
+
     setChecking(true);
     setResult(null);
-    setCheckedCount(old => old + 1);
 
     try {
       const response = await fetch('/api/check', {
@@ -110,16 +169,33 @@ export default function Home() {
         throw new Error(data.error || 'Unable to check code');
       }
 
+      setCheckedCount(old => old + 1);
       setResult(data);
+
+      await logActivity('checked', checkCode, 'Redirect check completed');
 
       if (data.match === '28aff') {
         setMatchCount(old => old + 1);
         setQueue(old => old.filter(code => code !== checkCode));
-        await loadHistory();
+
+        await logActivity(
+          'match',
+          checkCode,
+          'Confirmed 28AFF match'
+        );
+
+        loadHistory();
       }
+
+      loadActivity();
+
     } catch (error) {
-      setResult({ error: error.message });
       setFailedCount(old => old + 1);
+      setResult({ error: error.message });
+
+      await logActivity('failed', checkCode, error.message);
+      loadActivity();
+
     } finally {
       setChecking(false);
     }
@@ -144,7 +220,6 @@ export default function Home() {
       setHistory(data.matches || []);
     } catch (error) {
       setHistoryError(error.message);
-      setHistory([]);
     } finally {
       setLoadingHistory(false);
     }
@@ -222,7 +297,6 @@ export default function Home() {
       <section style={sectionStyle}>
         <h3>Code Generator</h3>
 
-        <p>Generator status</p>
         <h2 style={{ color: running ? '#4ade80' : '#fbbf24' }}>
           {running ? 'RUNNING' : 'STOPPED'}
         </h2>
@@ -309,17 +383,49 @@ export default function Home() {
                 <strong>{code}</strong>
 
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <button onClick={() => useCode(code)}>
-                    USE
-                  </button>
-                  <button onClick={() => removeCode(code)}>
-                    REMOVE
-                  </button>
+                  <button onClick={() => useCode(code)}>USE</button>
+                  <button onClick={() => removeCode(code)}>REMOVE</button>
                 </div>
               </div>
             ))
           )}
         </div>
+      </section>
+
+      <section style={sectionStyle}>
+        <h3>Recent Activity</h3>
+
+        <button
+          onClick={loadActivity}
+          disabled={loadingActivity}
+          style={{ padding: 12 }}
+        >
+          {loadingActivity ? 'Loading...' : 'REFRESH ACTIVITY'}
+        </button>
+
+        {activityError && (
+          <p style={{ color: '#f87171' }}>{activityError}</p>
+        )}
+
+        {activities.length === 0 && !activityError && (
+          <p>No activity records yet.</p>
+        )}
+
+        {activities.map(item => (
+          <div key={item.id} style={{
+            borderTop: '1px solid #374151',
+            paddingTop: 10,
+            marginTop: 10,
+            overflowWrap: 'anywhere'
+          }}>
+            <strong>{item.event_type.replace('_', ' ').toUpperCase()}</strong>
+            {item.code && <p>Code: {item.code}</p>}
+            {item.details && <p>{item.details}</p>}
+            <small style={{ color: '#9ca3af' }}>
+              {new Date(item.created_at).toLocaleString()}
+            </small>
+          </div>
+        ))}
       </section>
 
       <section style={sectionStyle}>
@@ -370,6 +476,7 @@ export default function Home() {
 
       <p style={{ color: '#fbbf24', marginTop: 20 }}>
         Generated codes are queued for controlled checking.
+        They are not automatically submitted to B2H.
       </p>
     </main>
   );
