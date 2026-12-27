@@ -3,6 +3,7 @@
 
 import { useState, useRef, useEffect } from 'react';
 import AccountControls from '../components/AccountControls';
+import CodeImporter from '../components/CodeImporter';
 
 export default function Home() {
   const [job, setJob] = useState(null);
@@ -481,6 +482,8 @@ export default function Home() {
           </div>
         )}
       </section>
+
+      <CodeImporter />
 
       <section style={sectionStyle}>
         <h3>Saved Match History</h3>
