@@ -7,11 +7,9 @@ const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
 function generateCode() {
   let code = '';
-
   for (let i = 0; i < 7; i++) {
     code += chars[Math.floor(Math.random() * chars.length)];
   }
-
   return code;
 }
 
@@ -61,7 +59,6 @@ export default function Home() {
       clearInterval(timer.current);
       timer.current = null;
     }
-
     setRunning(false);
   }
 
@@ -70,6 +67,19 @@ export default function Home() {
       if (timer.current) clearInterval(timer.current);
     };
   }, []);
+
+  function useCode(code) {
+    setCheckCode(code);
+    setResult(null);
+  }
+
+  function removeCode(code) {
+    setQueue(old => old.filter(item => item !== code));
+  }
+
+  function clearQueue() {
+    setQueue([]);
+  }
 
   async function checkRedirect(event) {
     event.preventDefault();
@@ -85,9 +95,7 @@ export default function Home() {
     try {
       const response = await fetch('/api/check', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: checkCode })
       });
 
@@ -164,7 +172,6 @@ export default function Home() {
         <h3>Code Generator</h3>
 
         <p>Generator status</p>
-
         <h2 style={{ color: running ? '#4ade80' : '#fbbf24' }}>
           {running ? 'RUNNING' : 'STOPPED'}
         </h2>
@@ -175,19 +182,13 @@ export default function Home() {
         <h2>{queue.length.toLocaleString()}</h2>
         <p>Codes waiting in queue</p>
 
-        <button
-          onClick={start}
-          disabled={running}
-          style={{ padding: 14, marginRight: 10 }}
-        >
+        <button onClick={start} disabled={running}
+          style={{ padding: 14, marginRight: 10 }}>
           GO
         </button>
 
-        <button
-          onClick={stop}
-          disabled={!running}
-          style={{ padding: 14 }}
-        >
+        <button onClick={stop} disabled={!running}
+          style={{ padding: 14 }}>
           STOP
         </button>
       </section>
@@ -205,11 +206,8 @@ export default function Home() {
             style={inputStyle}
           />
 
-          <button
-            type="submit"
-            disabled={checking}
-            style={{ padding: 14 }}
-          >
+          <button type="submit" disabled={checking}
+            style={{ padding: 14 }}>
             {checking ? 'Checking...' : 'CHECK REDIRECT'}
           </button>
         </form>
@@ -234,74 +232,99 @@ export default function Home() {
       </section>
 
       <section style={sectionStyle}>
-        <h3>Saved Match History</h3>
+        <h3>Code Queue ({queue.length})</h3>
 
         <button
-          onClick={loadHistory}
-          disabled={loadingHistory}
-          style={{ padding: 14 }}
+          onClick={clearQueue}
+          disabled={queue.length === 0}
+          style={{ padding: 10, marginBottom: 12 }}
         >
+          CLEAR QUEUE
+        </button>
+
+        <div style={{
+          maxHeight: 300,
+          overflowY: 'auto',
+          background: '#111827',
+          padding: 12,
+          borderRadius: 8
+        }}>
+          {queue.length === 0 ? (
+            <p>No codes waiting in queue.</p>
+          ) : (
+            queue.map(code => (
+              <div key={code} style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                borderBottom: '1px solid #374151',
+                padding: '9px 0'
+              }}>
+                <strong>{code}</strong>
+
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button onClick={() => useCode(code)}>
+                    USE
+                  </button>
+                  <button onClick={() => removeCode(code)}>
+                    REMOVE
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
+
+      <section style={sectionStyle}>
+        <h3>Saved Match History</h3>
+
+        <button onClick={loadHistory} disabled={loadingHistory}
+          style={{ padding: 14 }}>
           {loadingHistory ? 'Loading...' : 'LOAD HISTORY'}
         </button>
 
         {historyError && (
-          <p style={{ color: '#f87171', marginTop: 15 }}>
-            {historyError}
-          </p>
+          <p style={{ color: '#f87171' }}>{historyError}</p>
         )}
 
         {!historyError && history.length === 0 && (
-          <p style={{ color: '#fbbf24', marginTop: 15 }}>
-            No saved matches to display.
-          </p>
+          <p style={{ color: '#fbbf24' }}>No saved matches to display.</p>
         )}
 
         {history.map(item => (
-          <div
-            key={item.id}
-            style={{
-              borderTop: '1px solid #374151',
-              paddingTop: 12,
-              marginTop: 12,
-              overflowWrap: 'anywhere'
-            }}
-          >
+          <div key={item.id} style={{
+            borderTop: '1px solid #374151',
+            paddingTop: 12,
+            marginTop: 12,
+            overflowWrap: 'anywhere'
+          }}>
             <p><strong>Code:</strong> {item.code}</p>
             <p><strong>Destination:</strong> {item.destination}</p>
-            <p>
-              <strong>Found:</strong>{' '}
-              {item.found_at
+            <p><strong>Found:</strong> {
+              item.found_at
                 ? new Date(item.found_at).toLocaleString()
-                : 'Date unavailable'}
-            </p>
+                : 'Date unavailable'
+            }</p>
           </div>
         ))}
       </section>
 
       <section style={sectionStyle}>
-        <h3>Generated Codes</h3>
+        <h3>Recently Generated Codes</h3>
 
-        <div style={{
-          background: '#111827',
-          padding: 15,
-          borderRadius: 10,
-          maxHeight: 300,
-          overflowY: 'auto'
-        }}>
-          {codes.length === 0
-            ? 'No codes generated yet'
-            : codes.map(code => (
-                <p key={code} style={{ margin: '8px 0' }}>
-                  {code}
-                </p>
-              ))
-          }
-        </div>
+        {codes.length === 0 ? (
+          <p>No codes generated yet.</p>
+        ) : (
+          codes.map(code => (
+            <p key={code}>{code}</p>
+          ))
+        )}
       </section>
 
       <p style={{ color: '#fbbf24', marginTop: 20 }}>
         Generated codes are queued for controlled checking.
-        They are not automatically submitted to B2H.
       </p>
     </main>
   );
