@@ -1,69 +1,72 @@
 
 import { NextResponse } from 'next/server';
+import {
+  SESSION_COOKIE,
+  verifySession
+} from './lib/auth';
 
-const noStoreHeaders = {
-  'Cache-Control': 'no-store'
-};
+export async function middleware(request) {
+  const path = request.nextUrl.pathname;
 
-function unauthorized(message) {
-  return new NextResponse(message, {
-    status: 401,
-    headers: {
-      ...noStoreHeaders,
-      'WWW-Authenticate': 'Basic realm="Theoracle"'
+  // Public authentication endpoints.
+  if (
+    path === '/api/auth/login' ||
+    path === '/api/auth/register' ||
+    path === '/api/auth/logout'
+  ) {
+    return NextResponse.next();
+  }
+
+  const token = request.cookies.get(SESSION_COOKIE)?.value;
+
+  if (!token) {
+    if (path.startsWith('/api/')) {
+      return NextResponse.json(
+        { error: 'Authentication required' },
+        { status: 401 }
+      );
     }
-  });
-}
 
-export function middleware(request) {
-  const username = process.env.DASHBOARD_USER;
-  const password = process.env.DASHBOARD_SECRET;
-
-  if (!username || !password) {
-    return new NextResponse('Security is not configured', {
-      status: 500,
-      headers: noStoreHeaders
-    });
-  }
-
-  const authorization = request.headers.get('authorization');
-
-  if (!authorization) {
-    return unauthorized('Authentication required');
-  }
-
-  const credentialsMatch = authorization.match(/^Basic\s+(.+)$/i);
-
-  if (!credentialsMatch) {
-    return unauthorized('Authentication required');
+    return NextResponse.redirect(
+      new URL('/login', request.url)
+    );
   }
 
   try {
-    const credentials = atob(credentialsMatch[1]);
-    const separator = credentials.indexOf(':');
+    const session = await verifySession(token);
 
-    if (separator === -1) {
-      return unauthorized('Invalid username or password');
+    if (!session.userId || !session.role) {
+      throw new Error('Invalid session');
     }
 
-    const suppliedUsername = credentials.slice(0, separator);
-    const suppliedPassword = credentials.slice(separator + 1);
+    const requestHeaders = new Headers(request.headers);
+    requestHeaders.set('x-theoracle-user-id', String(session.userId));
+    requestHeaders.set('x-theoracle-role', String(session.role));
+    requestHeaders.set('x-theoracle-username', String(session.username));
 
-    if (
-      suppliedUsername !== username ||
-      suppliedPassword !== password
-    ) {
-      return unauthorized('Invalid username or password');
-    }
-
-    const response = NextResponse.next();
-
-    response.headers.set('Cache-Control', 'no-store');
-
-    return response;
+    return NextResponse.next({
+      request: {
+        headers: requestHeaders
+      }
+    });
 
   } catch {
-    return unauthorized('Authentication failed');
+    if (path.startsWith('/api/')) {
+      const response = NextResponse.json(
+        { error: 'Session expired. Please log in again.' },
+        { status: 401 }
+      );
+
+      response.cookies.delete(SESSION_COOKIE);
+      return response;
+    }
+
+    const response = NextResponse.redirect(
+      new URL('/login', request.url)
+    );
+
+    response.cookies.delete(SESSION_COOKIE);
+    return response;
   }
 }
 
