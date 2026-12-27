@@ -1,3 +1,4 @@
+
 import { neon } from '@neondatabase/serverless';
 import { randomInt, randomUUID } from 'node:crypto';
 
@@ -50,7 +51,7 @@ export async function POST(request) {
 
     if (!locked.length) {
       const jobs = await sql`
-        SELECT id, target_count, generated_count, status
+        SELECT id, generated_count, status
         FROM generation_jobs
         WHERE id = ${jobId}
         LIMIT 1
@@ -73,12 +74,13 @@ export async function POST(request) {
       }
 
       return Response.json(
-        { error: 'Job is already being processed' },
+        { error: 'This job is already being processed' },
         { status: 409 }
       );
     }
 
     const job = locked[0];
+
     const codes = new Set();
 
     while (codes.size < CHUNK_SIZE) {
@@ -124,9 +126,9 @@ export async function POST(request) {
 
     return Response.json({
       success: true,
-      inserted: Number(updated[0].generated_count) -
+      inserted:
+        Number(updated[0].generated_count) -
         Number(job.generated_count),
-      completed: false,
       job: updated[0]
     });
 
