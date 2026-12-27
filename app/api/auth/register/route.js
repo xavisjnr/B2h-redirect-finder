@@ -1,6 +1,7 @@
 
 import { neon } from '@neondatabase/serverless';
 import bcrypt from 'bcryptjs';
+import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
   createSession,
@@ -10,6 +11,87 @@ import {
 
 export async function POST(request) {
   try {
+    const sql = neon(process.env.DATABASE_URL);
+
+    // Identify the requester without storing their actual IP.
+    const forwardedIP = request.headers
+      .get('x-forwarded-for')
+      ?.split(',')[0]
+      ?.trim();
+
+    const ip =
+      forwardedIP ||
+      request.headers.get('x-real-ip') ||
+      'unknown';
+
+    if (!process.env.SESSION_SECRET) {
+      throw new Error('SESSION_SECRET is missing');
+    }
+
+    const ipHash = createHash('sha256')
+      .update(`${ip}:${process.env.SESSION_SECRET}`)
+      .digest('hex');
+
+    // Allow 10 registration attempts per IP every 15 minutes.
+    const limits = await sql`
+      INSERT INTO registration_rate_limits (
+        ip_hash,
+        window_started_at,
+        attempts,
+        updated_at
+      )
+      VALUES (
+        ${ipHash},
+        NOW(),
+        1,
+        NOW()
+      )
+      ON CONFLICT (ip_hash)
+      DO UPDATE SET
+        attempts = CASE
+          WHEN registration_rate_limits.window_started_at
+            <= NOW() - INTERVAL '15 minutes'
+          THEN 1
+          ELSE registration_rate_limits.attempts + 1
+        END,
+        window_started_at = CASE
+          WHEN registration_rate_limits.window_started_at
+            <= NOW() - INTERVAL '15 minutes'
+          THEN NOW()
+          ELSE registration_rate_limits.window_started_at
+        END,
+        updated_at = NOW()
+      RETURNING attempts, window_started_at
+    `;
+
+    const attempts = Number(limits[0].attempts);
+
+    if (attempts > 10) {
+      const windowStart = new Date(
+        limits[0].window_started_at
+      ).getTime();
+
+      const retryAfter = Math.max(
+        1,
+        Math.ceil(
+          (windowStart + 15 * 60 * 1000 - Date.now()) / 1000
+        )
+      );
+
+      return NextResponse.json(
+        {
+          error: 'Too many registration attempts. Try again later.'
+        },
+        {
+          status: 429,
+          headers: {
+            'Retry-After': String(retryAfter),
+            'Cache-Control': 'no-store'
+          }
+        }
+      );
+    }
+
     const body = await request.json();
     const { username, password } = body;
 
@@ -54,8 +136,6 @@ export async function POST(request) {
       );
     }
 
-    const sql = neon(process.env.DATABASE_URL);
-
     const existing = await sql`
       SELECT id
       FROM users
@@ -74,8 +154,7 @@ export async function POST(request) {
 
     let created = [];
 
-    // Retry slot allocation if another registration
-    // claims the same slot at the same time.
+    // Retry if another registration takes the selected slot.
     for (let attempt = 0; attempt < 7; attempt++) {
       const available = await sql`
         SELECT slots.slot
