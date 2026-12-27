@@ -11,7 +11,8 @@ export async function POST() {
   let claimedCode = null;
 
   try {
-    // Claim one code safely. Stale processing items can be recovered.
+    // Claim one pending code safely.
+    // Recover processing items that have been stuck for over 2 minutes.
     const claimed = await sql`
       WITH candidate AS (
         SELECT id
@@ -23,8 +24,8 @@ export async function POST() {
                  NOW() - INTERVAL '2 minutes'
            )
         ORDER BY created_at ASC
-        FOR UPDATE SKIP LOCKED
         LIMIT 1
+        FOR UPDATE SKIP LOCKED
       )
       UPDATE code_queue AS q
       SET status = 'processing',
@@ -97,9 +98,11 @@ export async function POST() {
       VALUES (
         ${destination ? 'match' : 'checked'},
         ${item.code},
-        ${destination
-          ? 'Redirect matched 28aff.com. Source: ' + item.source
-          : 'No matching redirect. Source: ' + item.source}
+        ${
+          destination
+            ? 'Redirect matched 28aff.com. Source: ' + item.source
+            : 'No matching redirect. Source: ' + item.source
+        }
       )
     `;
 
@@ -124,7 +127,9 @@ export async function POST() {
               checked_at = NOW(),
               processing_started_at = NULL,
               last_result = 'error',
-              last_error = ${String(error.message || 'Check failed').slice(0, 500)}
+              last_error = ${
+                String(error.message || 'Check failed').slice(0, 500)
+              }
           WHERE code = ${claimedCode}
             AND status = 'processing'
         `;
@@ -138,7 +143,10 @@ export async function POST() {
           )
         `;
       } catch (saveError) {
-        console.error('Unable to save failed queue item:', saveError);
+        console.error(
+          'Unable to save failed queue item:',
+          saveError
+        );
       }
     }
 
