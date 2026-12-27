@@ -1,3 +1,4 @@
+
 import { neon } from '@neondatabase/serverless';
 import { randomInt } from 'node:crypto';
 
@@ -7,11 +8,12 @@ const CHARS =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
 const CHUNK_SIZE = 500;
+const TARGET_PREFIX = 'T';
 
 function generateCode() {
-  let code = '';
+  let code = TARGET_PREFIX;
 
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < 6; i++) {
     code += CHARS[randomInt(CHARS.length)];
   }
 
@@ -45,6 +47,13 @@ export async function POST(request) {
       );
     }
 
+    if (job.status === 'paused') {
+      return Response.json(
+        { error: 'Generation job is paused' },
+        { status: 409 }
+      );
+    }
+
     if (job.status === 'completed') {
       return Response.json({
         success: true,
@@ -53,7 +62,16 @@ export async function POST(request) {
       });
     }
 
-    const remaining = job.target_count - job.generated_count;
+    if (!['pending', 'running'].includes(job.status)) {
+      return Response.json(
+        { error: 'Generation job cannot be processed' },
+        { status: 409 }
+      );
+    }
+
+    const remaining =
+      Number(job.target_count) - Number(job.generated_count);
+
     const amount = Math.min(CHUNK_SIZE, remaining);
 
     if (amount <= 0) {
