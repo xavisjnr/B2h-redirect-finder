@@ -23,7 +23,6 @@ export default function Home() {
   const [matchCount, setMatchCount] = useState(0);
   const [failedCount, setFailedCount] = useState(0);
 
-  const [codes, setCodes] = useState([]);
   const [queue, setQueue] = useState([]);
   const [checkCode, setCheckCode] = useState('');
   const [checking, setChecking] = useState(false);
@@ -189,8 +188,6 @@ export default function Home() {
 
       batch.forEach(code => seen.current.add(code));
 
-      setCodes(old => [...batch, ...old].slice(0, 100));
-
       setQueue(old => [
         ...batch.filter(code => !old.includes(code)),
         ...old
@@ -293,7 +290,6 @@ export default function Home() {
 
       await logActivity('checked', code, 'Redirect check completed');
 
-      // A completed check is removed from the pending queue.
       await updateQueueStatus(code);
       setQueue(old => old.filter(item => item !== code));
 
@@ -302,10 +298,8 @@ export default function Home() {
 
         await logActivity('match', code, 'Confirmed 28AFF match');
 
-        // Refresh history without waiting for email delivery.
         await loadHistory();
 
-        // Send notification separately.
         fetch('/api/notify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -541,16 +535,6 @@ export default function Home() {
             </p>
           </div>
         ))}
-      </section>
-
-      <section style={sectionStyle}>
-        <h3>Recently Generated Codes</h3>
-
-        {codes.length === 0 ? (
-          <p>No codes generated this session.</p>
-        ) : (
-          codes.map(code => <p key={code}>{code}</p>)
-        )}
       </section>
 
       <p style={{ color: '#fbbf24', marginTop: 20 }}>
