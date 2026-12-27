@@ -7,9 +7,11 @@ const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
 function generateCode() {
   let code = '';
+
   for (let i = 0; i < 7; i++) {
     code += chars[Math.floor(Math.random() * chars.length)];
   }
+
   return code;
 }
 
@@ -34,22 +36,109 @@ export default function Home() {
   const [loadingActivity, setLoadingActivity] = useState(false);
   const [activityError, setActivityError] = useState('');
 
+  const [queueLoading, setQueueLoading] = useState(true);
+  const [queueError, setQueueError] = useState('');
+
   const timer = useRef(null);
   const seen = useRef(new Set());
 
   async function logActivity(event_type, code = null, details = '') {
     try {
-      const response = await fetch('/api/activity', {
+      await fetch('/api/activity', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ event_type, code, details })
       });
-
-      if (!response.ok) {
-        console.error('Activity could not be saved');
-      }
     } catch (error) {
       console.error('Activity logging error:', error);
+    }
+  }
+
+  async function loadQueue() {
+    setQueueLoading(true);
+    setQueueError('');
+
+    try {
+      const response = await fetch('/api/queue', {
+        cache: 'no-store'
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Unable to load queue');
+      }
+
+      const savedQueue = (data.queue || []).map(item => item.code);
+
+      savedQueue.forEach(code => seen.current.add(code));
+
+      setQueue(savedQueue);
+    } catch (error) {
+      setQueueError(error.message);
+    } finally {
+      setQueueLoading(false);
+    }
+  }
+
+  async function saveQueueCodes(newCodes) {
+    try {
+      const response = await fetch('/api/queue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ codes: newCodes })
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Unable to save generated codes');
+      }
+
+      return true;
+    } catch (error) {
+      console.error('Queue save error:', error);
+      setQueueError(error.message);
+      return false;
+    }
+  }
+
+  async function removeSavedCode(code) {
+    const response = await fetch('/api/queue', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code })
+    });
+
+    if (!response.ok) {
+      throw new Error('Unable to remove code from database');
+    }
+  }
+
+  async function clearSavedQueue() {
+    const response = await fetch('/api/queue', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+
+    if (!response.ok) {
+      throw new Error('Unable to clear database queue');
+    }
+  }
+
+  async function markProcessed(code) {
+    const response = await fetch('/api/queue', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code,
+        status: 'processed'
+      })
+    });
+
+    if (!response.ok) {
+      throw new Error('Unable to update queue status');
     }
   }
 
@@ -77,13 +166,39 @@ export default function Home() {
     }
   }
 
+  async function loadHistory() {
+    setLoadingHistory(true);
+    setHistoryError('');
+
+    try {
+      const response = await fetch('/api/history', {
+        method: 'GET',
+        cache: 'no-store'
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Unable to load history');
+      }
+
+      setHistory(data.matches || []);
+    } catch (error) {
+      setHistoryError(error.message);
+    } finally {
+      setLoadingHistory(false);
+    }
+  }
+
   function start() {
     if (timer.current) return;
 
     setRunning(true);
+    setQueueError('');
+
     logActivity('generated', null, 'Generator started');
 
-    timer.current = setInterval(() => {
+    timer.current = setInterval(async () => {
       const batch = [];
 
       for (let i = 0; i < 10; i++) {
@@ -96,14 +211,23 @@ export default function Home() {
       }
 
       if (batch.length) {
+        const saved = await saveQueueCodes(batch);
+
+        if (!saved) return;
+
         setCodes(old => [...batch, ...old].slice(0, 100));
-        setQueue(old => [...batch, ...old]);
+
+        setQueue(old => [
+          ...batch.filter(code => !old.includes(code)),
+          ...old
+        ]);
+
         setTotal(old => old + batch.length);
 
         logActivity(
           'generated',
           null,
-          `${batch.length} new codes generated`
+          `${batch.length} new codes generated and saved`
         );
       }
     }, 1000);
@@ -120,10 +244,13 @@ export default function Home() {
   }
 
   useEffect(() => {
+    loadQueue();
     loadActivity();
 
     return () => {
-      if (timer.current) clearInterval(timer.current);
+      if (timer.current) {
+        clearInterval(timer.current);
+      }
     };
   }, []);
 
@@ -132,15 +259,37 @@ export default function Home() {
     setResult(null);
   }
 
-  function removeCode(code) {
-    setQueue(old => old.filter(item => item !== code));
-    logActivity('queue_removed', code, 'Code removed from queue');
+  async function removeCode(code) {
+    try {
+      await removeSavedCode(code);
+
+      setQueue(old => old.filter(item => item !== code));
+
+      logActivity(
+        'queue_removed',
+        code,
+        'Code removed from queue'
+      );
+    } catch (error) {
+      setQueueError(error.message);
+    }
   }
 
-  function clearQueue() {
-    const count = queue.length;
-    setQueue([]);
-    logActivity('queue_cleared', null, `${count} codes cleared from queue`);
+  async function clearQueue() {
+    try {
+      await clearSavedQueue();
+
+      const count = queue.length;
+      setQueue([]);
+
+      logActivity(
+        'queue_cleared',
+        null,
+        `${count} pending codes cleared`
+      );
+    } catch (error) {
+      setQueueError(error.message);
+    }
   }
 
   async function checkRedirect(event) {
@@ -172,10 +321,17 @@ export default function Home() {
       setCheckedCount(old => old + 1);
       setResult(data);
 
-      await logActivity('checked', checkCode, 'Redirect check completed');
+      await logActivity(
+        'checked',
+        checkCode,
+        'Redirect check completed'
+      );
 
       if (data.match === '28aff') {
         setMatchCount(old => old + 1);
+
+        await markProcessed(checkCode);
+
         setQueue(old => old.filter(code => code !== checkCode));
 
         await logActivity(
@@ -185,6 +341,7 @@ export default function Home() {
         );
 
         loadHistory();
+        loadQueue();
       }
 
       loadActivity();
@@ -193,35 +350,16 @@ export default function Home() {
       setFailedCount(old => old + 1);
       setResult({ error: error.message });
 
-      await logActivity('failed', checkCode, error.message);
+      await logActivity(
+        'failed',
+        checkCode,
+        error.message
+      );
+
       loadActivity();
 
     } finally {
       setChecking(false);
-    }
-  }
-
-  async function loadHistory() {
-    setLoadingHistory(true);
-    setHistoryError('');
-
-    try {
-      const response = await fetch('/api/history', {
-        method: 'GET',
-        cache: 'no-store'
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || 'Unable to load history.');
-      }
-
-      setHistory(data.matches || []);
-    } catch (error) {
-      setHistoryError(error.message);
-    } finally {
-      setLoadingHistory(false);
     }
   }
 
@@ -252,6 +390,7 @@ export default function Home() {
       minHeight: '90vh',
       borderRadius: 15
     }}>
+
       <h1>Theoracle</h1>
       <p>Code generator and redirect checker</p>
 
@@ -265,7 +404,7 @@ export default function Home() {
         }}>
           <div>
             <h2>{total.toLocaleString()}</h2>
-            <p>Generated</p>
+            <p>Generated this session</p>
           </div>
 
           <div>
@@ -275,7 +414,7 @@ export default function Home() {
 
           <div>
             <h2>{checkedCount.toLocaleString()}</h2>
-            <p>Checked</p>
+            <p>Checked this session</p>
           </div>
 
           <div>
@@ -297,17 +436,25 @@ export default function Home() {
       <section style={sectionStyle}>
         <h3>Code Generator</h3>
 
-        <h2 style={{ color: running ? '#4ade80' : '#fbbf24' }}>
+        <h2 style={{
+          color: running ? '#4ade80' : '#fbbf24'
+        }}>
           {running ? 'RUNNING' : 'STOPPED'}
         </h2>
 
-        <button onClick={start} disabled={running}
-          style={{ padding: 14, marginRight: 10 }}>
+        <button
+          onClick={start}
+          disabled={running}
+          style={{ padding: 14, marginRight: 10 }}
+        >
           GO
         </button>
 
-        <button onClick={stop} disabled={!running}
-          style={{ padding: 14 }}>
+        <button
+          onClick={stop}
+          disabled={!running}
+          style={{ padding: 14 }}
+        >
           STOP
         </button>
       </section>
@@ -325,21 +472,33 @@ export default function Home() {
             style={inputStyle}
           />
 
-          <button type="submit" disabled={checking}
-            style={{ padding: 14 }}>
+          <button
+            type="submit"
+            disabled={checking}
+            style={{ padding: 14 }}
+          >
             {checking ? 'Checking...' : 'CHECK REDIRECT'}
           </button>
         </form>
 
         {result && (
-          <div style={{ marginTop: 18, overflowWrap: 'anywhere' }}>
+          <div style={{
+            marginTop: 18,
+            overflowWrap: 'anywhere'
+          }}>
             {result.error ? (
-              <p style={{ color: '#f87171' }}>{result.error}</p>
+              <p style={{ color: '#f87171' }}>
+                {result.error}
+              </p>
             ) : result.match === '28aff' ? (
               <>
-                <h3 style={{ color: '#4ade80' }}>28AFF MATCH FOUND</h3>
+                <h3 style={{ color: '#4ade80' }}>
+                  28AFF MATCH FOUND
+                </h3>
                 <p>Code: {checkCode}</p>
-                <p>Destination: {result.result.destination}</p>
+                <p>
+                  Destination: {result.result.destination}
+                </p>
               </>
             ) : (
               <p style={{ color: '#fbbf24' }}>
@@ -353,12 +512,26 @@ export default function Home() {
       <section style={sectionStyle}>
         <h3>Code Queue ({queue.length})</h3>
 
+        {queueLoading && <p>Loading saved queue...</p>}
+
+        {queueError && (
+          <p style={{ color: '#f87171' }}>{queueError}</p>
+        )}
+
         <button
           onClick={clearQueue}
           disabled={queue.length === 0}
           style={{ padding: 10, marginBottom: 12 }}
         >
           CLEAR QUEUE
+        </button>
+
+        <button
+          onClick={loadQueue}
+          disabled={queueLoading}
+          style={{ padding: 10, marginLeft: 8 }}
+        >
+          REFRESH QUEUE
         </button>
 
         <div style={{
@@ -372,19 +545,27 @@ export default function Home() {
             <p>No codes waiting in queue.</p>
           ) : (
             queue.map(code => (
-              <div key={code} style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 8,
-                borderBottom: '1px solid #374151',
-                padding: '9px 0'
-              }}>
+              <div
+                key={code}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                  borderBottom: '1px solid #374151',
+                  padding: '9px 0'
+                }}
+              >
                 <strong>{code}</strong>
 
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <button onClick={() => useCode(code)}>USE</button>
-                  <button onClick={() => removeCode(code)}>REMOVE</button>
+                  <button onClick={() => useCode(code)}>
+                    USE
+                  </button>
+
+                  <button onClick={() => removeCode(code)}>
+                    REMOVE
+                  </button>
                 </div>
               </div>
             ))
@@ -412,15 +593,22 @@ export default function Home() {
         )}
 
         {activities.map(item => (
-          <div key={item.id} style={{
-            borderTop: '1px solid #374151',
-            paddingTop: 10,
-            marginTop: 10,
-            overflowWrap: 'anywhere'
-          }}>
-            <strong>{item.event_type.replace('_', ' ').toUpperCase()}</strong>
+          <div
+            key={item.id}
+            style={{
+              borderTop: '1px solid #374151',
+              paddingTop: 10,
+              marginTop: 10,
+              overflowWrap: 'anywhere'
+            }}
+          >
+            <strong>
+              {item.event_type.replace('_', ' ').toUpperCase()}
+            </strong>
+
             {item.code && <p>Code: {item.code}</p>}
             {item.details && <p>{item.details}</p>}
+
             <small style={{ color: '#9ca3af' }}>
               {new Date(item.created_at).toLocaleString()}
             </small>
@@ -431,8 +619,11 @@ export default function Home() {
       <section style={sectionStyle}>
         <h3>Saved Match History</h3>
 
-        <button onClick={loadHistory} disabled={loadingHistory}
-          style={{ padding: 14 }}>
+        <button
+          onClick={loadHistory}
+          disabled={loadingHistory}
+          style={{ padding: 14 }}
+        >
           {loadingHistory ? 'Loading...' : 'LOAD HISTORY'}
         </button>
 
@@ -441,23 +632,29 @@ export default function Home() {
         )}
 
         {!historyError && history.length === 0 && (
-          <p style={{ color: '#fbbf24' }}>No saved matches to display.</p>
+          <p style={{ color: '#fbbf24' }}>
+            No saved matches to display.
+          </p>
         )}
 
         {history.map(item => (
-          <div key={item.id} style={{
-            borderTop: '1px solid #374151',
-            paddingTop: 12,
-            marginTop: 12,
-            overflowWrap: 'anywhere'
-          }}>
+          <div
+            key={item.id}
+            style={{
+              borderTop: '1px solid #374151',
+              paddingTop: 12,
+              marginTop: 12,
+              overflowWrap: 'anywhere'
+            }}
+          >
             <p><strong>Code:</strong> {item.code}</p>
             <p><strong>Destination:</strong> {item.destination}</p>
-            <p><strong>Found:</strong> {
-              item.found_at
+            <p>
+              <strong>Found:</strong>{' '}
+              {item.found_at
                 ? new Date(item.found_at).toLocaleString()
-                : 'Date unavailable'
-            }</p>
+                : 'Date unavailable'}
+            </p>
           </div>
         ))}
       </section>
@@ -466,7 +663,7 @@ export default function Home() {
         <h3>Recently Generated Codes</h3>
 
         {codes.length === 0 ? (
-          <p>No codes generated yet.</p>
+          <p>No codes generated this session.</p>
         ) : (
           codes.map(code => (
             <p key={code}>{code}</p>
@@ -475,9 +672,10 @@ export default function Home() {
       </section>
 
       <p style={{ color: '#fbbf24', marginTop: 20 }}>
-        Generated codes are queued for controlled checking.
-        They are not automatically submitted to B2H.
+        Generated codes are saved in the database queue
+        for controlled checking.
       </p>
+
     </main>
   );
 }
