@@ -1,4 +1,3 @@
-
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
@@ -76,28 +75,34 @@ export default function Home() {
 
     try {
       while (runningRef.current) {
-        const data = await requestJSON('/api/generate/process', {
-          method: 'POST',
-          body: JSON.stringify({ jobId })
-        });
+        let data;
+
+        try {
+          data = await requestJSON('/api/generate/process', {
+            method: 'POST',
+            body: JSON.stringify({ jobId })
+          });
+        } catch (err) {
+          if (!runningRef.current) break;
+          throw err;
+        }
 
         if (data.job) updateJob(data.job);
 
-        if (data.completed || data.job?.status === 'completed') {
-          runningRef.current = false;
+        if (data.job?.status === 'paused') {
           break;
         }
 
-        if (data.job?.status === 'paused') {
-          runningRef.current = false;
+        if (data.completed) {
           break;
         }
 
         await new Promise(resolve => setTimeout(resolve, 150));
       }
     } catch (err) {
-      setError(err.message);
-      runningRef.current = false;
+      if (runningRef.current) {
+        setError(err.message);
+      }
     } finally {
       runningRef.current = false;
       setRunning(false);
@@ -105,47 +110,44 @@ export default function Home() {
     }
   }
 
-  async function createJob() {
+  async function startGeneration() {
     if (loading || running) return;
 
     setLoading(true);
     setError('');
 
     try {
-      const data = await requestJSON('/api/generate', {
-        method: 'POST',
-        body: JSON.stringify({ action: 'create' })
-      });
+      let currentJob = jobRef.current;
 
-      updateJob(data.job);
-      processLoop(data.job.id);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }
+      if (!currentJob) {
+        const data = await requestJSON('/api/generate', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'create' })
+        });
 
-  async function resumeJob() {
-    if (!job || loading || running) return;
+        currentJob = data.job;
+        updateJob(currentJob);
+      }
 
-    setLoading(true);
-    setError('');
-
-    try {
-      if (job.status === 'paused') {
+      if (currentJob.status === 'paused') {
         const data = await requestJSON('/api/generate/control', {
           method: 'PATCH',
           body: JSON.stringify({
-            jobId: job.id,
+            jobId: currentJob.id,
             action: 'resume'
           })
         });
 
-        updateJob(data.job);
+        currentJob = data.job;
+        updateJob(currentJob);
       }
 
-      processLoop(job.id);
+      if (currentJob.status === 'completed') {
+        throw new Error('This job has already completed.');
+      }
+
+      processLoop(currentJob.id);
+
     } catch (err) {
       setError(err.message);
     } finally {
@@ -154,7 +156,9 @@ export default function Home() {
   }
 
   async function pauseJob() {
-    if (!job || !running) return;
+    if (!jobRef.current || !runningRef.current) return;
+
+    const currentJob = jobRef.current;
 
     runningRef.current = false;
     setRunning(false);
@@ -163,7 +167,7 @@ export default function Home() {
       const data = await requestJSON('/api/generate/control', {
         method: 'PATCH',
         body: JSON.stringify({
-          jobId: job.id,
+          jobId: currentJob.id,
           action: 'pause'
         })
       });
@@ -171,6 +175,7 @@ export default function Home() {
       updateJob(data.job);
     } catch (err) {
       setError(err.message);
+      await loadProgress();
     }
   }
 
@@ -184,10 +189,6 @@ export default function Home() {
   }, []);
 
   const generated = Number(job?.generated_count || 0);
-  const target = Number(job?.target_count || 1000000);
-  const percentage = target
-    ? Math.min(100, (generated / target) * 100)
-    : 0;
 
   const sectionStyle = {
     background: '#1f2937',
@@ -223,64 +224,57 @@ export default function Home() {
         <h3>Generation Monitor</h3>
 
         <h2 style={{
-          color: job?.status === 'completed'
-            ? '#4ade80'
-            : running ? '#4ade80' : '#fbbf24'
+          color: running ? '#4ade80' : '#fbbf24'
         }}>
-          {running ? 'RUNNING' : (job?.status || 'NO JOB').toUpperCase()}
+          {running
+            ? 'RUNNING'
+            : (job?.status || 'READY').toUpperCase()}
         </h2>
 
         <div style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          marginTop: 20
+          marginTop: 25,
+          marginBottom: 20
         }}>
-          <strong>{generated.toLocaleString()}</strong>
-          <strong>{target.toLocaleString()}</strong>
-        </div>
+          <p style={{ color: '#9ca3af' }}>
+            TOTAL CODES GENERATED
+          </p>
 
-        <div style={{
-          background: '#374151',
-          height: 13,
-          borderRadius: 10,
-          overflow: 'hidden',
-          marginTop: 10
-        }}>
-          <div style={{
-            width: `${percentage}%`,
-            height: '100%',
-            background: '#22c55e',
-            transition: 'width 0.3s'
-          }} />
-        </div>
+          <h1 style={{
+            fontSize: 38,
+            color: '#4ade80',
+            margin: '8px 0'
+          }}>
+            {generated.toLocaleString()}
+          </h1>
 
-        <p>{percentage.toFixed(2)}% completed</p>
+          <p style={{ color: '#9ca3af' }}>
+            Batch size: 500 codes
+          </p>
+        </div>
 
         <p>Job ID: {job?.id || 'Not created'}</p>
 
         <button
-          onClick={createJob}
-          disabled={loading || running || (
-            job && job.status !== 'completed'
-          )}
-          style={buttonStyle}
+          onClick={startGeneration}
+          disabled={loading || running || job?.status === 'completed'}
+          style={{
+            ...buttonStyle,
+            background: '#16a34a',
+            color: '#fff',
+            fontWeight: 'bold'
+          }}
         >
-          {loading ? 'PLEASE WAIT...' : 'NEW GENERATION JOB'}
-        </button>
-
-        <button
-          onClick={resumeJob}
-          disabled={loading || running || !job ||
-            !['pending', 'paused', 'running'].includes(job.status)}
-          style={buttonStyle}
-        >
-          {running ? 'RUNNING...' : 'START / RESUME'}
+          {loading ? 'PLEASE WAIT...' : 'GO'}
         </button>
 
         <button
           onClick={pauseJob}
           disabled={!running}
-          style={buttonStyle}
+          style={{
+            ...buttonStyle,
+            background: '#dc2626',
+            color: '#fff'
+          }}
         >
           PAUSE
         </button>
@@ -288,7 +282,11 @@ export default function Home() {
         <button
           onClick={loadProgress}
           disabled={loading}
-          style={buttonStyle}
+          style={{
+            ...buttonStyle,
+            background: '#374151',
+            color: '#fff'
+          }}
         >
           REFRESH
         </button>
