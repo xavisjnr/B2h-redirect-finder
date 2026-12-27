@@ -2,6 +2,7 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
+import AccountControls from '../components/AccountControls';
 
 const chars =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -540,6 +541,8 @@ export default function Home() {
       <p style={{ color: '#fbbf24', marginTop: 20 }}>
         Generated codes are saved in the database queue.
       </p>
+
+      <AccountControls />
     </main>
   );
 }
