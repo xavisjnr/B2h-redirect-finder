@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 
-export default function CheckQueue() {
+export default function CheckQueue({ onMatchFound }) {
   const [queue, setQueue] = useState([]);
   const [running, setRunning] = useState(false);
   const [pausing, setPausing] = useState(false);
@@ -22,7 +22,8 @@ export default function CheckQueue() {
 
     try {
       const response = await fetch('/api/queue', {
-        cache: 'no-store'
+        cache: 'no-store',
+        credentials: 'same-origin'
       });
 
       const data = await response.json();
@@ -62,13 +63,12 @@ export default function CheckQueue() {
       while (runningRef.current) {
         const response = await fetch('/api/queue/process', {
           method: 'POST',
-          cache: 'no-store'
+          cache: 'no-store',
+          credentials: 'same-origin'
         });
 
         const data = await response.json();
 
-        // A failed code is recorded by the API.
-        // Continue with the next code instead of stopping the entire queue.
         if (!response.ok) {
           if (data.code) {
             setFailed(value => value + 1);
@@ -103,6 +103,10 @@ export default function CheckQueue() {
 
         if (data.result === 'match') {
           setMatches(value => value + 1);
+
+          if (typeof onMatchFound === 'function') {
+            onMatchFound(data);
+          }
         }
 
         setQueue(current =>
