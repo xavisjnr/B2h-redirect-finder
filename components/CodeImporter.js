@@ -3,6 +3,7 @@
 
 import { useState } from 'react';
 import JSZip from 'jszip';
+import CheckQueue from './CheckQueue';
 
 const CODE_PATTERN = /\b[A-Za-z0-9]{7}\b/g;
 const BATCH_SIZE = 500;
@@ -101,6 +102,7 @@ export default function CodeImporter() {
       );
 
       setFiles([]);
+
       const input = document.getElementById('theoracle-code-files');
       if (input) input.value = '';
     } catch (err) {
@@ -194,6 +196,8 @@ export default function CodeImporter() {
           {error}
         </p>
       )}
+
+      <CheckQueue />
     </section>
   );
 }
