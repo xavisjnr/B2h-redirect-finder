@@ -11,6 +11,10 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const [transferring, setTransferring] = useState(false);
+  const [transferMessage, setTransferMessage] = useState('');
+  const [transferError, setTransferError] = useState('');
+
   const [code, setCode] = useState('');
   const [checking, setChecking] = useState(false);
   const [checkResult, setCheckResult] = useState(null);
@@ -115,7 +119,7 @@ export default function Home() {
   }
 
   async function startGeneration() {
-    if (loading || running) return;
+    if (loading || running || transferring) return;
 
     setLoading(true);
     setError('');
@@ -183,7 +187,7 @@ export default function Home() {
   }
 
   async function resetGeneration() {
-    if (runningRef.current || loading) return;
+    if (runningRef.current || loading || transferring) return;
 
     if (jobRef.current && jobRef.current.status !== 'paused') {
       setError('Pause generation before resetting.');
@@ -206,10 +210,89 @@ export default function Home() {
       });
 
       updateJob(data.job);
+      setTransferMessage('');
+      setTransferError('');
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function transferGeneratedCodes() {
+    const currentJob = jobRef.current;
+
+    if (!currentJob?.id) {
+      setTransferError('There is no generation job to transfer.');
+      return;
+    }
+
+    if (Number(currentJob.generated_count || 0) === 0) {
+      setTransferError('No generated codes are available to transfer.');
+      return;
+    }
+
+    if (runningRef.current || running) {
+      setTransferError('Pause generation before transferring its codes.');
+      return;
+    }
+
+    if (transferring) return;
+
+    const confirmed = window.confirm(
+      `Send ${Number(currentJob.generated_count).toLocaleString()} generated codes from this job to the Check Section queue? Existing queue codes will be skipped. Checking will not start automatically.`
+    );
+
+    if (!confirmed) return;
+
+    setTransferring(true);
+    setTransferMessage('Preparing generated codes for transfer...');
+    setTransferError('');
+
+    let offset = 0;
+    let totalSaved = 0;
+    let totalDuplicates = 0;
+
+    try {
+      let done = false;
+
+      while (!done) {
+        const data = await requestJSON('/api/generate/queue', {
+          method: 'POST',
+          body: JSON.stringify({
+            jobId: currentJob.id,
+            offset
+          })
+        });
+
+        totalSaved += Number(data.saved || 0);
+        totalDuplicates += Number(data.duplicates || 0);
+
+        offset = Number(data.nextOffset || offset);
+        done = Boolean(data.done);
+
+        setTransferMessage(
+          `Transferring... ${offset.toLocaleString()} codes processed. ${totalSaved.toLocaleString()} added and ${totalDuplicates.toLocaleString()} duplicates skipped.`
+        );
+
+        if (!done && Number(data.processed || 0) === 0) {
+          throw new Error(
+            'Transfer stopped because no additional generated codes were found.'
+          );
+        }
+      }
+
+      setTransferMessage(
+        `Transfer complete. ${totalSaved.toLocaleString()} codes added to the Check Section queue. ${totalDuplicates.toLocaleString()} duplicates skipped. You can start checking from the Check Queue when ready.`
+      );
+
+    } catch (err) {
+      setTransferError(err.message || 'Unable to transfer generated codes.');
+      setTransferMessage(
+        `${totalSaved.toLocaleString()} codes were added before the transfer stopped. You can safely run the transfer again; existing queue codes will be skipped.`
+      );
+    } finally {
+      setTransferring(false);
     }
   }
 
@@ -345,7 +428,7 @@ export default function Home() {
 
         <button
           onClick={startGeneration}
-          disabled={loading || running || job?.status === 'completed'}
+          disabled={loading || running || transferring || job?.status === 'completed'}
           style={{
             ...buttonStyle,
             background: '#16a34a',
@@ -358,7 +441,7 @@ export default function Home() {
 
         <button
           onClick={pauseJob}
-          disabled={!running}
+          disabled={!running || transferring}
           style={{
             ...buttonStyle,
             background: '#dc2626',
@@ -370,7 +453,7 @@ export default function Home() {
 
         <button
           onClick={resetGeneration}
-          disabled={loading || running || !job || job.status === 'completed'}
+          disabled={loading || running || transferring || !job || job.status === 'completed'}
           style={{
             ...buttonStyle,
             background: '#d97706',
@@ -382,7 +465,7 @@ export default function Home() {
 
         <button
           onClick={loadProgress}
-          disabled={loading}
+          disabled={loading || transferring}
           style={{
             ...buttonStyle,
             background: '#374151',
@@ -391,6 +474,63 @@ export default function Home() {
         >
           REFRESH
         </button>
+
+        <div style={{
+          borderTop: '1px solid #374151',
+          marginTop: 20,
+          paddingTop: 15
+        }}>
+          <h3>Send Generated Codes to Check Section</h3>
+
+          <p style={{ color: '#9ca3af' }}>
+            Transfer the codes from this generation job into the shared
+            Check Queue. Existing codes are skipped. This action does not
+            start checking.
+          </p>
+
+          <button
+            onClick={transferGeneratedCodes}
+            disabled={
+              !job ||
+              generated === 0 ||
+              running ||
+              loading ||
+              transferring
+            }
+            style={{
+              ...buttonStyle,
+              width: '100%',
+              background: transferring ? '#4b5563' : '#2563eb',
+              color: '#fff',
+              fontWeight: 'bold',
+              cursor: transferring ? 'wait' : 'pointer'
+            }}
+          >
+            {transferring
+              ? 'TRANSFERRING CODES...'
+              : 'SEND GENERATED CODES TO CHECK QUEUE'}
+          </button>
+
+          {transferMessage && (
+            <p style={{
+              color: '#4ade80',
+              marginTop: 12,
+              overflowWrap: 'anywhere'
+            }}>
+              {transferMessage}
+            </p>
+          )}
+
+          {transferError && (
+            <p style={{
+              color: '#f87171',
+              marginTop: 12,
+              overflowWrap: 'anywhere'
+            }}>
+              {transferError}
+            </p>
+          )}
+        </div>
 
         {error && (
           <p style={{ color: '#f87171' }}>{error}</p>
