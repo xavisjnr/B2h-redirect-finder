@@ -6,15 +6,20 @@ import { useEffect, useRef, useState } from 'react';
 export default function CheckQueue() {
   const [queue, setQueue] = useState([]);
   const [running, setRunning] = useState(false);
+  const [pausing, setPausing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [checked, setChecked] = useState(0);
   const [matches, setMatches] = useState(0);
+  const [failed, setFailed] = useState(0);
+  const [total, setTotal] = useState(0);
 
   const runningRef = useRef(false);
 
   async function loadQueue() {
+    setLoading(true);
+
     try {
       const response = await fetch('/api/queue', {
         cache: 'no-store'
@@ -27,8 +32,12 @@ export default function CheckQueue() {
       }
 
       setQueue(data.queue || []);
+      return true;
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Unable to load queue.');
+      return false;
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -37,8 +46,17 @@ export default function CheckQueue() {
 
     runningRef.current = true;
     setRunning(true);
+    setPausing(false);
     setError('');
     setMessage('Checking queued codes...');
+    setChecked(0);
+    setMatches(0);
+    setFailed(0);
+
+    const initialCount = queue.length;
+    setTotal(initialCount);
+
+    let batchCount = 0;
 
     try {
       while (runningRef.current) {
@@ -49,7 +67,30 @@ export default function CheckQueue() {
 
         const data = await response.json();
 
+        // A failed code is recorded by the API.
+        // Continue with the next code instead of stopping the entire queue.
         if (!response.ok) {
+          if (data.code) {
+            setFailed(value => value + 1);
+            setChecked(value => value + 1);
+            setQueue(current =>
+              current.filter(item => item.code !== data.code)
+            );
+
+            batchCount++;
+
+            if (batchCount >= 10) {
+              await loadQueue();
+              batchCount = 0;
+            }
+
+            if (runningRef.current) {
+              await new Promise(resolve => setTimeout(resolve, 500));
+            }
+
+            continue;
+          }
+
           throw new Error(data.error || 'Queue checking failed.');
         }
 
@@ -64,25 +105,40 @@ export default function CheckQueue() {
           setMatches(value => value + 1);
         }
 
-        await loadQueue();
+        setQueue(current =>
+          current.filter(item => item.code !== data.code)
+        );
 
-        // Small delay between requests to avoid flooding the endpoint.
+        batchCount++;
+
+        if (batchCount >= 10) {
+          await loadQueue();
+          batchCount = 0;
+        }
+
         await new Promise(resolve => setTimeout(resolve, 500));
       }
+
+      if (!runningRef.current) {
+        setMessage('Checking paused. The current request has finished.');
+      }
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Queue checking failed.');
       setMessage('Checking stopped because of an error.');
     } finally {
       runningRef.current = false;
       setRunning(false);
+      setPausing(false);
       await loadQueue();
     }
   }
 
   function pauseQueue() {
+    if (!runningRef.current) return;
+
     runningRef.current = false;
-    setRunning(false);
-    setMessage('Pause requested. The current code will finish first.');
+    setPausing(true);
+    setMessage('Pause requested. Finishing the current code...');
   }
 
   useEffect(() => {
@@ -92,6 +148,10 @@ export default function CheckQueue() {
       runningRef.current = false;
     };
   }, []);
+
+  const progress = total > 0
+    ? Math.min(100, Math.round((checked / total) * 100))
+    : 0;
 
   return (
     <section style={{
@@ -114,15 +174,47 @@ export default function CheckQueue() {
         Matches this session: {matches.toLocaleString()}
       </p>
 
+      <p style={{ color: '#f87171' }}>
+        Failed this session: {failed.toLocaleString()}
+      </p>
+
       <p style={{
-        color: running ? '#4ade80' : '#fbbf24'
+        color: pausing
+          ? '#fbbf24'
+          : running
+            ? '#4ade80'
+            : '#9ca3af'
       }}>
-        {running ? 'CHECKING' : 'STOPPED'}
+        {pausing
+          ? 'PAUSING'
+          : running
+            ? 'CHECKING'
+            : 'STOPPED'}
+      </p>
+
+      <div style={{
+        width: '100%',
+        height: 10,
+        background: '#374151',
+        borderRadius: 10,
+        overflow: 'hidden',
+        marginTop: 12
+      }}>
+        <div style={{
+          width: `${progress}%`,
+          height: '100%',
+          background: '#16a34a',
+          transition: 'width 0.3s'
+        }} />
+      </div>
+
+      <p style={{ color: '#9ca3af', fontSize: 12 }}>
+        {progress}% of the starting queue processed
       </p>
 
       <button
         onClick={processQueue}
-        disabled={running || loading}
+        disabled={running || loading || queue.length === 0}
         style={{
           padding: 13,
           borderRadius: 7,
@@ -131,7 +223,8 @@ export default function CheckQueue() {
           marginTop: 8,
           background: '#16a34a',
           color: '#fff',
-          fontWeight: 'bold'
+          fontWeight: 'bold',
+          opacity: running || loading || queue.length === 0 ? 0.5 : 1
         }}
       >
         START CHECKING
@@ -139,7 +232,7 @@ export default function CheckQueue() {
 
       <button
         onClick={pauseQueue}
-        disabled={!running}
+        disabled={!running || pausing}
         style={{
           padding: 13,
           borderRadius: 7,
@@ -147,25 +240,27 @@ export default function CheckQueue() {
           marginRight: 8,
           marginTop: 8,
           background: '#dc2626',
-          color: '#fff'
+          color: '#fff',
+          opacity: !running || pausing ? 0.5 : 1
         }}
       >
-        PAUSE
+        {pausing ? 'PAUSING...' : 'PAUSE'}
       </button>
 
       <button
         onClick={loadQueue}
-        disabled={running}
+        disabled={running || loading}
         style={{
           padding: 13,
           borderRadius: 7,
           border: 'none',
           marginTop: 8,
           background: '#374151',
-          color: '#fff'
+          color: '#fff',
+          opacity: running || loading ? 0.5 : 1
         }}
       >
-        REFRESH QUEUE
+        {loading ? 'REFRESHING...' : 'REFRESH QUEUE'}
       </button>
 
       {message && (
@@ -175,7 +270,11 @@ export default function CheckQueue() {
       )}
 
       {error && (
-        <p style={{ color: '#f87171', marginTop: 15 }}>
+        <p style={{
+          color: '#f87171',
+          marginTop: 15,
+          overflowWrap: 'anywhere'
+        }}>
           {error}
         </p>
       )}
