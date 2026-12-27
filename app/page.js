@@ -1,7 +1,7 @@
 
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import AccountControls from '../components/AccountControls';
 import CodeImporter from '../components/CodeImporter';
 
@@ -39,7 +39,8 @@ export default function Home() {
         'Content-Type': 'application/json',
         ...options.headers
       },
-      cache: 'no-store'
+      cache: 'no-store',
+      credentials: 'same-origin'
     });
 
     const data = await response.json();
@@ -64,7 +65,7 @@ export default function Home() {
     }
   }
 
-  async function loadHistory() {
+  const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
     setHistoryError('');
 
@@ -76,7 +77,11 @@ export default function Home() {
     } finally {
       setLoadingHistory(false);
     }
-  }
+  }, []);
+
+  const handleQueueMatch = useCallback(() => {
+    loadHistory();
+  }, [loadHistory]);
 
   async function processLoop(jobId) {
     if (runningRef.current) return;
@@ -351,7 +356,7 @@ export default function Home() {
     return () => {
       runningRef.current = false;
     };
-  }, []);
+  }, [loadHistory]);
 
   const generated = Number(job?.generated_count || 0);
 
@@ -623,7 +628,7 @@ export default function Home() {
         )}
       </section>
 
-      <CodeImporter />
+      <CodeImporter onMatchFound={handleQueueMatch} />
 
       <section style={sectionStyle}>
         <h3>Saved Match History</h3>
