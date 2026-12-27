@@ -5,7 +5,7 @@ export async function POST(request) {
   try {
     const { code } = await request.json();
 
-    if (!/^[A-Za-z0-9]{7}$/.test(code || '')) {
+    if (typeof code !== 'string' || !/^[A-Za-z0-9]{7}$/.test(code)) {
       return Response.json({ error: 'Invalid code' }, { status: 400 });
     }
 
@@ -36,37 +36,13 @@ export async function POST(request) {
       ON CONFLICT (code) DO NOTHING
     `;
 
-    const emailResponse = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${process.env.RESEND_API_KEY}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        from: 'Theoracle <onboarding@resend.dev>',
-        to: [process.env.ALERT_EMAIL],
-        subject: 'Theoracle: Confirmed Match',
-        html: `
-          <h2>Confirmed 28AFF Match</h2>
-          <p><strong>Code:</strong> ${code}</p>
-          <p><strong>Destination:</strong> <a href="${url.href}">${url.href}</a></p>
-          <p>A confirmed match was recorded in Theoracle.</p>
-        `
-      })
-    });
-
-    if (!emailResponse.ok) {
-      console.error('Email notification failed:', await emailResponse.text());
-    }
-
     return Response.json({
       match: '28aff',
-      result: { destination: url.href },
-      notificationSent: emailResponse.ok
+      result: { destination: url.href }
     });
-
   } catch (error) {
-    console.error(error);
+    console.error('Check error:', error);
+
     return Response.json(
       { error: 'Unable to check or save this link' },
       { status: 500 }
