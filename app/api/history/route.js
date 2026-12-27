@@ -1,26 +1,7 @@
-
 import { neon } from '@neondatabase/serverless';
 
-export async function GET(request) {
+export async function GET() {
   try {
-    const secret = process.env.DASHBOARD_SECRET;
-
-    if (!secret) {
-      return Response.json(
-        { error: 'Dashboard security is not configured' },
-        { status: 500 }
-      );
-    }
-
-    const authorization = request.headers.get('authorization');
-
-    if (authorization !== `Bearer ${secret}`) {
-      return Response.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
-
     const sql = neon(process.env.DATABASE_URL);
 
     const matches = await sql`
@@ -38,7 +19,6 @@ export async function GET(request) {
         }
       }
     );
-
   } catch (error) {
     console.error('History error:', error);
 
