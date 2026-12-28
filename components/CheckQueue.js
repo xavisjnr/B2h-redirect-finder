@@ -73,6 +73,7 @@ export default function CheckQueue({ onMatchFound }) {
           if (data.code) {
             setFailed(value => value + 1);
             setChecked(value => value + 1);
+
             setQueue(current =>
               current.filter(item => item.code !== data.code)
             );
@@ -85,13 +86,17 @@ export default function CheckQueue({ onMatchFound }) {
             }
 
             if (runningRef.current) {
-              await new Promise(resolve => setTimeout(resolve, 500));
+              await new Promise(resolve =>
+                setTimeout(resolve, 500)
+              );
             }
 
             continue;
           }
 
-          throw new Error(data.error || 'Queue checking failed.');
+          throw new Error(
+            data.error || 'Queue checking failed.'
+          );
         }
 
         if (data.finished) {
@@ -105,7 +110,7 @@ export default function CheckQueue({ onMatchFound }) {
           setMatches(value => value + 1);
 
           if (typeof onMatchFound === 'function') {
-            onMatchFound(data);
+            await onMatchFound(data);
           }
         }
 
@@ -120,11 +125,15 @@ export default function CheckQueue({ onMatchFound }) {
           batchCount = 0;
         }
 
-        await new Promise(resolve => setTimeout(resolve, 500));
+        await new Promise(resolve =>
+          setTimeout(resolve, 500)
+        );
       }
 
       if (!runningRef.current) {
-        setMessage('Checking paused. The current request has finished.');
+        setMessage(
+          'Checking paused. The current request has finished.'
+        );
       }
     } catch (err) {
       setError(err.message || 'Queue checking failed.');
@@ -142,13 +151,29 @@ export default function CheckQueue({ onMatchFound }) {
 
     runningRef.current = false;
     setPausing(true);
-    setMessage('Pause requested. Finishing the current code...');
+    setMessage(
+      'Pause requested. Finishing the current code...'
+    );
   }
 
   useEffect(() => {
     loadQueue();
 
+    function handleQueueUpdated() {
+      loadQueue();
+    }
+
+    window.addEventListener(
+      'theoracle:queue-updated',
+      handleQueueUpdated
+    );
+
     return () => {
+      window.removeEventListener(
+        'theoracle:queue-updated',
+        handleQueueUpdated
+      );
+
       runningRef.current = false;
     };
   }, []);
@@ -228,7 +253,9 @@ export default function CheckQueue({ onMatchFound }) {
           background: '#16a34a',
           color: '#fff',
           fontWeight: 'bold',
-          opacity: running || loading || queue.length === 0 ? 0.5 : 1
+          opacity: running || loading || queue.length === 0
+            ? 0.5
+            : 1
         }}
       >
         START CHECKING
@@ -304,7 +331,10 @@ export default function CheckQueue({ onMatchFound }) {
               }}
             >
               <span>{item.code}</span>
-              <span style={{ color: '#9ca3af', fontSize: 12 }}>
+              <span style={{
+                color: '#9ca3af',
+                fontSize: 12
+              }}>
                 {item.source || 'uploaded'}
               </span>
             </div>
