@@ -8,7 +8,7 @@ import CheckQueue from './CheckQueue';
 const CODE_PATTERN = /\b[A-Za-z0-9]{7}\b/g;
 const BATCH_SIZE = 500;
 
-export default function CodeImporter() {
+export default function CodeImporter({ onMatchFound }) {
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -78,6 +78,8 @@ export default function CodeImporter() {
 
         const response = await fetch('/api/queue', {
           method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
           headers: {
             'Content-Type': 'application/json'
           },
@@ -90,7 +92,9 @@ export default function CodeImporter() {
         const data = await response.json();
 
         if (!response.ok) {
-          throw new Error(data.error || 'Unable to add codes to the queue.');
+          throw new Error(
+            data.error || 'Unable to add codes to the queue.'
+          );
         }
 
         saved += Number(data.saved || 0);
@@ -103,8 +107,16 @@ export default function CodeImporter() {
 
       setFiles([]);
 
-      const input = document.getElementById('theoracle-code-files');
+      const input = document.getElementById(
+        'theoracle-code-files'
+      );
+
       if (input) input.value = '';
+
+      window.dispatchEvent(
+        new Event('theoracle:queue-updated')
+      );
+
     } catch (err) {
       setError(err.message || 'Import failed.');
     } finally {
@@ -174,7 +186,9 @@ export default function CodeImporter() {
           width: '100%'
         }}
       >
-        {loading ? 'IMPORTING CODES...' : 'IMPORT TO CHECK SECTION'}
+        {loading
+          ? 'IMPORTING CODES...'
+          : 'IMPORT TO CHECK SECTION'}
       </button>
 
       {message && (
@@ -197,7 +211,7 @@ export default function CodeImporter() {
         </p>
       )}
 
-      <CheckQueue />
+      <CheckQueue onMatchFound={onMatchFound} />
     </section>
   );
 }
