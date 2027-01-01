@@ -56,6 +56,7 @@ async function checkCode(item) {
           last_result = ${result},
           last_error = NULL
       WHERE id = ${item.id}
+        AND status = 'processing'
     `;
 
     try {
@@ -123,17 +124,29 @@ export async function POST() {
   try {
     const claimed = await sql`
       WITH candidates AS (
-        SELECT id
-        FROM code_queue
-        WHERE status = 'pending'
-           OR (
-             status = 'processing'
-             AND processing_started_at <
-                 NOW() - INTERVAL '5 minutes'
-           )
-        ORDER BY created_at ASC
+        SELECT q.id
+        FROM code_queue q
+        WHERE (
+          q.status = 'pending'
+          OR (
+            q.status = 'processing'
+            AND q.processing_started_at <
+                NOW() - INTERVAL '5 minutes'
+          )
+        )
+        AND (
+          q.source <> 'generated'
+          OR q.generation_job_id IS NULL
+          OR EXISTS (
+            SELECT 1
+            FROM generation_jobs j
+            WHERE j.id = q.generation_job_id
+              AND j.status = 'running'
+          )
+        )
+        ORDER BY q.created_at ASC
         LIMIT ${BATCH_SIZE}
-        FOR UPDATE SKIP LOCKED
+        FOR UPDATE OF q SKIP LOCKED
       )
       UPDATE code_queue AS q
       SET status = 'processing',
@@ -141,7 +154,11 @@ export async function POST() {
           last_error = NULL
       FROM candidates
       WHERE q.id = candidates.id
-      RETURNING q.id, q.code, q.source
+      RETURNING
+        q.id,
+        q.code,
+        q.source,
+        q.generation_job_id
     `;
 
     if (!claimed.length) {
