@@ -28,15 +28,16 @@ export default function Home() {
   const runningRef = useRef(false);
   const pausingRef = useRef(false);
   const jobRef = useRef(null);
-  const activeRequestsRef = useRef(new Set());
   const generationLoopRef = useRef(false);
   const checkingLoopRef = useRef(false);
-  const drainPromiseRef = useRef(null);
   const mountedRef = useRef(true);
 
   function updateJob(nextJob) {
     jobRef.current = nextJob;
-    if (mountedRef.current) setJob(nextJob);
+
+    if (mountedRef.current) {
+      setJob(nextJob);
+    }
   }
 
   async function requestJSON(url, options = {}) {
@@ -59,38 +60,6 @@ export default function Home() {
     return data;
   }
 
-  async function trackedRequestJSON(url, options = {}) {
-    const request = requestJSON(url, options);
-    activeRequestsRef.current.add(request);
-
-    try {
-      return await request;
-    } finally {
-      activeRequestsRef.current.delete(request);
-    }
-  }
-
-  async function waitForActiveRequests() {
-    while (activeRequestsRef.current.size > 0) {
-      await Promise.allSettled(
-        Array.from(activeRequestsRef.current)
-      );
-    }
-  }
-
-  async function loadProgress() {
-    try {
-      const data = await requestJSON('/api/generate', {
-        method: 'POST',
-        body: JSON.stringify({ action: 'progress' })
-      });
-
-      if (data.job) updateJob(data.job);
-    } catch (err) {
-      if (mountedRef.current) setError(err.message);
-    }
-  }
-
   const loadHistory = useCallback(async () => {
     if (mountedRef.current) {
       setLoadingHistory(true);
@@ -104,9 +73,13 @@ export default function Home() {
         setHistory(data.matches || []);
       }
     } catch (err) {
-      if (mountedRef.current) setHistoryError(err.message);
+      if (mountedRef.current) {
+        setHistoryError(err.message);
+      }
     } finally {
-      if (mountedRef.current) setLoadingHistory(false);
+      if (mountedRef.current) {
+        setLoadingHistory(false);
+      }
     }
   }, []);
 
@@ -114,17 +87,71 @@ export default function Home() {
     loadHistory();
   }, [loadHistory]);
 
+  async function loadProgress() {
+    try {
+      const data = await requestJSON('/api/generate', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'progress' })
+      });
+
+      if (!data.job) return;
+
+      const currentJob = data.job;
+      updateJob(currentJob);
+
+      // Recover a job that was interrupted by a page refresh.
+      if (currentJob.status === 'pausing') {
+        runningRef.current = false;
+        pausingRef.current = true;
+
+        if (mountedRef.current) {
+          setRunning(false);
+          setPausing(true);
+        }
+
+        startCheckingLoop(currentJob.id);
+      }
+
+      // Restore an active job after a page refresh.
+      if (currentJob.status === 'running') {
+        runningRef.current = true;
+        pausingRef.current = false;
+
+        if (mountedRef.current) {
+          setRunning(true);
+          setPausing(false);
+        }
+
+        startGenerationLoop(currentJob.id);
+        startCheckingLoop(currentJob.id);
+      }
+
+      if (currentJob.status === 'paused') {
+        runningRef.current = false;
+        pausingRef.current = false;
+
+        if (mountedRef.current) {
+          setRunning(false);
+          setPausing(false);
+        }
+      }
+
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err.message);
+      }
+    }
+  }
+
   async function transferGeneratedBatch(jobId) {
-    const data = await trackedRequestJSON('/api/generate/queue', {
+    return requestJSON('/api/generate/queue', {
       method: 'POST',
       body: JSON.stringify({ jobId })
     });
-
-    return data;
   }
 
   async function checkGeneratedBatch(jobId) {
-    const data = await trackedRequestJSON('/api/queue/process', {
+    const data = await requestJSON('/api/queue/process', {
       method: 'POST',
       body: JSON.stringify({ jobId })
     });
@@ -161,14 +188,17 @@ export default function Home() {
     return data;
   }
 
-  async function generationLoop(jobId) {
+  async function startGenerationLoop(jobId) {
     if (generationLoopRef.current) return;
 
     generationLoopRef.current = true;
 
     try {
-      while (runningRef.current && !pausingRef.current) {
-        const data = await trackedRequestJSON(
+      while (
+        runningRef.current &&
+        !pausingRef.current
+      ) {
+        const data = await requestJSON(
           '/api/generate/process',
           {
             method: 'POST',
@@ -176,113 +206,50 @@ export default function Home() {
           }
         );
 
-        if (data.job) updateJob(data.job);
+        if (data.job) {
+          updateJob(data.job);
+        }
 
-        if (data.job?.status === 'pausing') {
+        if (
+          data.job?.status === 'pausing' ||
+          !runningRef.current ||
+          pausingRef.current
+        ) {
           break;
         }
 
         if (data.done || data.completed) {
           break;
         }
-
-        if (!runningRef.current || pausingRef.current) {
-          break;
-        }
       }
+
     } catch (err) {
       if (mountedRef.current) {
         setError(err.message || 'Generation failed.');
       }
 
       runningRef.current = false;
-      pausingRef.current = false;
 
       if (mountedRef.current) {
         setRunning(false);
-        setPausing(false);
       }
+
     } finally {
       generationLoopRef.current = false;
     }
   }
 
-  async function checkingLoop(jobId) {
-    if (checkingLoopRef.current) return;
-
-    checkingLoopRef.current = true;
-
-    try {
-      while (runningRef.current || pausingRef.current) {
-        const transfer = await transferGeneratedBatch(jobId);
-
-        if (transfer.error) {
-          throw new Error(transfer.error);
-        }
-
-        const check = await checkGeneratedBatch(jobId);
-
-        if (check.error) {
-          throw new Error(check.error);
-        }
-
-        if (pausingRef.current) {
-          const remaining =
-            Number(transfer.processed || 0) > 0 ||
-            Number(check.pendingCount || 0) > 0 ||
-            Number(check.processingCount || 0) > 0;
-
-          if (!remaining && transfer.done && check.finished) {
-            break;
-          }
-
-          if (
-            Number(transfer.processed || 0) === 0 &&
-            Number(check.batchSize || 0) === 0 &&
-            Number(check.pendingCount || 0) === 0 &&
-            Number(check.processingCount || 0) === 0
-          ) {
-            break;
-          }
-        } else if (!runningRef.current) {
-          break;
-        }
-
-        if (
-          Number(transfer.processed || 0) === 0 &&
-          Number(check.batchSize || 0) === 0 &&
-          Number(check.pendingCount || 0) === 0
-        ) {
-          await new Promise(resolve => setTimeout(resolve, 500));
-        }
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        setError(err.message || 'Automatic checking failed.');
-      }
-
-      runningRef.current = false;
-      pausingRef.current = false;
-
-      if (mountedRef.current) {
-        setRunning(false);
-        setPausing(false);
-      }
-    } finally {
-      checkingLoopRef.current = false;
-    }
-  }
-
   async function finalizePause(jobId) {
-    await waitForActiveRequests();
-
-    const data = await requestJSON('/api/generate/control', {
-      method: 'PATCH',
-      body: JSON.stringify({
-        jobId,
-        action: 'finalize-pause'
-      })
-    });
+    const data = await requestJSON(
+      '/api/generate/control',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          jobId,
+          action: 'finalize-pause'
+        })
+      }
+    );
 
     if (data.paused && data.job) {
       updateJob(data.job);
@@ -292,92 +259,118 @@ export default function Home() {
     return false;
   }
 
-  async function drainAndPause(jobId) {
-    if (drainPromiseRef.current) {
-      return drainPromiseRef.current;
-    }
+  async function startCheckingLoop(jobId) {
+    // Only one automatic checking loop is allowed.
+    if (checkingLoopRef.current) return;
 
-    drainPromiseRef.current = (async () => {
-      try {
-        await waitForActiveRequests();
+    checkingLoopRef.current = true;
 
-        if (generationLoopRef.current) {
-          while (generationLoopRef.current) {
-            await new Promise(resolve => setTimeout(resolve, 100));
-          }
+    try {
+      while (
+        runningRef.current ||
+        pausingRef.current
+      ) {
+        const transfer = await transferGeneratedBatch(jobId);
+
+        const check = await checkGeneratedBatch(jobId);
+
+        if (!transfer.success && transfer.error) {
+          throw new Error(transfer.error);
         }
 
-        if (!checkingLoopRef.current) {
-          checkingLoopRef.current = false;
-        }
-
-        await checkingLoop(jobId);
-
-        let paused = false;
-
-        while (!paused) {
-          await waitForActiveRequests();
-
-          const transfer = await transferGeneratedBatch(jobId);
-          const check = await checkGeneratedBatch(jobId);
-
-          if (
-            transfer.done &&
-            check.finished &&
-            Number(check.pendingCount || 0) === 0 &&
-            Number(check.processingCount || 0) === 0
-          ) {
-            paused = await finalizePause(jobId);
-          }
-
-          if (!paused) {
-            await new Promise(resolve => setTimeout(resolve, 300));
-          }
-        }
-
-        if (mountedRef.current) {
-          setRunning(false);
-          setPausing(false);
-          setError('');
-        }
-
-        runningRef.current = false;
-        pausingRef.current = false;
-
-        await loadProgress();
-        await loadHistory();
-
-      } catch (err) {
-        if (mountedRef.current) {
-          setError(
-            err.message || 'Unable to finish pausing safely.'
+        if (!check.success) {
+          throw new Error(
+            check.error || 'Automatic checking failed.'
           );
         }
 
+        // During PAUSE, finish every generated code already stored
+        // for this job before finalising the pause.
+        if (pausingRef.current) {
+          const generationStillActive =
+            generationLoopRef.current;
+
+          const allTransferred = transfer.done === true;
+
+          const allChecked =
+            check.finished === true &&
+            Number(check.pendingCount || 0) === 0 &&
+            Number(check.processingCount || 0) === 0;
+
+          if (
+            !generationStillActive &&
+            allTransferred &&
+            allChecked
+          ) {
+            const paused = await finalizePause(jobId);
+
+            if (paused) {
+              runningRef.current = false;
+              pausingRef.current = false;
+
+              if (mountedRef.current) {
+                setRunning(false);
+                setPausing(false);
+                setError('');
+              }
+
+              await loadProgress();
+              await loadHistory();
+
+              break;
+            }
+          }
+
+          await new Promise(resolve =>
+            setTimeout(resolve, 500)
+          );
+
+          continue;
+        }
+
+        if (!runningRef.current) {
+          break;
+        }
+
+        // Avoid unnecessary rapid requests when the queue is empty.
+        if (
+          Number(transfer.processed || 0) === 0 &&
+          Number(check.batchSize || 0) === 0 &&
+          Number(check.pendingCount || 0) === 0 &&
+          Number(check.processingCount || 0) === 0
+        ) {
+          await new Promise(resolve =>
+            setTimeout(resolve, 500)
+          );
+        }
+      }
+
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(
+          err.message || 'Automatic checking failed.'
+        );
+      }
+
+      // Keep the pausing state intact so recovery can be restarted.
+      if (!pausingRef.current) {
         runningRef.current = false;
-        pausingRef.current = false;
 
         if (mountedRef.current) {
           setRunning(false);
-          setPausing(false);
         }
-      } finally {
-        drainPromiseRef.current = null;
       }
-    })();
 
-    return drainPromiseRef.current;
+    } finally {
+      checkingLoopRef.current = false;
+
+      // If a pause is still in progress, do not silently abandon it.
+      // The user can refresh or press the recovery button.
+    }
   }
 
   async function startGeneration() {
-    if (
-      loading ||
-      runningRef.current ||
-      pausingRef.current ||
-      job?.status === 'completed'
-    ) {
-      return;
-    }
+    if (loading || runningRef.current) return;
 
     setLoading(true);
     setError('');
@@ -395,27 +388,38 @@ export default function Home() {
         updateJob(currentJob);
       }
 
+      // A previous pause must be recovered, not replaced.
       if (currentJob.status === 'pausing') {
-        throw new Error(
-          'The previous pause is still finishing. Please wait.'
-        );
+        runningRef.current = false;
+        pausingRef.current = true;
+
+        setRunning(false);
+        setPausing(true);
+
+        startCheckingLoop(currentJob.id);
+        return;
       }
 
       if (currentJob.status === 'paused') {
-        const data = await requestJSON('/api/generate/control', {
-          method: 'PATCH',
-          body: JSON.stringify({
-            jobId: currentJob.id,
-            action: 'resume'
-          })
-        });
+        const data = await requestJSON(
+          '/api/generate/control',
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              jobId: currentJob.id,
+              action: 'resume'
+            })
+          }
+        );
 
         currentJob = data.job;
         updateJob(currentJob);
       }
 
       if (currentJob.status === 'completed') {
-        throw new Error('This job has already completed.');
+        throw new Error(
+          'This generation job has already completed.'
+        );
       }
 
       setAutomaticChecked(0);
@@ -428,11 +432,11 @@ export default function Home() {
       setRunning(true);
       setPausing(false);
 
-      generationLoop(currentJob.id);
-      checkingLoop(currentJob.id);
+      startGenerationLoop(currentJob.id);
+      startCheckingLoop(currentJob.id);
 
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Unable to start generation.');
     } finally {
       setLoading(false);
     }
@@ -449,29 +453,39 @@ export default function Home() {
 
     const currentJob = jobRef.current;
 
+    // Stop new generation requests immediately.
+    // The current generation request is allowed to finish.
+    runningRef.current = false;
     pausingRef.current = true;
+
+    setRunning(false);
     setPausing(true);
     setError('');
 
     try {
-      const data = await requestJSON('/api/generate/control', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          jobId: currentJob.id,
-          action: 'pause'
-        })
-      });
+      const data = await requestJSON(
+        '/api/generate/control',
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            jobId: currentJob.id,
+            action: 'pause'
+          })
+        }
+      );
 
-      if (data.job) updateJob(data.job);
+      if (data.job) {
+        updateJob(data.job);
+      }
 
-      await drainAndPause(currentJob.id);
+      // The single checking loop will drain the queue.
+      startCheckingLoop(currentJob.id);
 
     } catch (err) {
-      pausingRef.current = false;
-
       if (mountedRef.current) {
-        setPausing(false);
-        setError(err.message || 'Unable to begin pausing.');
+        setError(
+          err.message || 'Unable to begin pausing.'
+        );
       }
     }
   }
@@ -556,6 +570,7 @@ export default function Home() {
           code: cleanCode
         });
       }
+
     } catch (err) {
       setCheckError(err.message);
     } finally {
@@ -661,7 +676,7 @@ export default function Home() {
           disabled={
             loading ||
             running ||
-            pausing ||
+            (pausing && job?.status !== 'pausing') ||
             job?.status === 'completed'
           }
           style={{
@@ -671,7 +686,11 @@ export default function Home() {
             fontWeight: 'bold'
           }}
         >
-          {loading ? 'PLEASE WAIT...' : 'GO'}
+          {loading
+            ? 'PLEASE WAIT...'
+            : job?.status === 'pausing'
+              ? 'RECOVER QUEUE'
+              : 'GO'}
         </button>
 
         <button
