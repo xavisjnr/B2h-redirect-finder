@@ -36,6 +36,7 @@ export async function POST(request) {
 
     token = randomUUID();
 
+    // A new batch can only start while the job is active.
     const locked = await sql`
       UPDATE generation_jobs
       SET lock_token = ${token},
@@ -66,9 +67,9 @@ export async function POST(request) {
         );
       }
 
-      if (job.status === 'paused') {
+      if (job.status === 'paused' || job.status === 'pausing') {
         return Response.json(
-          { error: 'Generation job is paused' },
+          { error: 'Generation job is pausing or paused' },
           { status: 409 }
         );
       }
@@ -87,6 +88,8 @@ export async function POST(request) {
       codes.add(generateCode());
     }
 
+    // An already-started batch may finish while the job is pausing.
+    // No new batch can acquire a lock once pausing begins.
     const updated = await sql`
       WITH inserted AS (
         INSERT INTO generation_job_codes (job_id, code)
@@ -101,7 +104,7 @@ export async function POST(request) {
           FROM generation_jobs
           WHERE id = ${jobId}
             AND lock_token = ${token}
-            AND status IN ('pending', 'running')
+            AND status IN ('pending', 'running', 'pausing')
         )
         ON CONFLICT (code) DO NOTHING
         RETURNING code
@@ -109,19 +112,22 @@ export async function POST(request) {
       UPDATE generation_jobs
       SET generated_count = generated_count +
             (SELECT COUNT(*) FROM inserted),
-          status = 'running',
+          status = CASE
+            WHEN status = 'pausing' THEN 'pausing'
+            ELSE 'running'
+          END,
           lock_token = NULL,
           locked_until = NULL
       WHERE id = ${jobId}
         AND lock_token = ${token}
-        AND status IN ('pending', 'running')
+        AND status IN ('pending', 'running', 'pausing')
       RETURNING id, target_count, generated_count, status
     `;
 
     if (!updated.length) {
       return Response.json(
         {
-          error: 'Job changed while processing. Please refresh and resume if necessary.'
+          error: 'Job changed while processing. Please refresh and check its status.'
         },
         { status: 409 }
       );
