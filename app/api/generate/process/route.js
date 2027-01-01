@@ -1,3 +1,4 @@
+
 import { neon } from '@neondatabase/serverless';
 import { randomInt, randomUUID } from 'node:crypto';
 
@@ -9,9 +10,9 @@ const CHARS =
 const CHUNK_SIZE = 5000;
 
 function generateCode() {
-  let code = 'T';
+  let code = '';
 
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 7; i++) {
     code += CHARS[randomInt(CHARS.length)];
   }
 
@@ -119,7 +120,9 @@ export async function POST(request) {
 
     if (!updated.length) {
       return Response.json(
-        { error: 'Job changed while processing. Please refresh and resume if necessary.' },
+        {
+          error: 'Job changed while processing. Please refresh and resume if necessary.'
+        },
         { status: 409 }
       );
     }
