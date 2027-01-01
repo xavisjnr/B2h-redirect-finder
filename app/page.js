@@ -1,4 +1,3 @@
-
 'use client';
 
 import { useState, useRef, useEffect, useCallback } from 'react';
@@ -8,6 +7,7 @@ import CodeImporter from '../components/CodeImporter';
 export default function Home() {
   const [job, setJob] = useState(null);
   const [running, setRunning] = useState(false);
+  const [pausing, setPausing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -26,6 +26,7 @@ export default function Home() {
 
   const runningRef = useRef(false);
   const jobRef = useRef(null);
+  const activeRequestRef = useRef(null);
 
   function updateJob(nextJob) {
     jobRef.current = nextJob;
@@ -50,6 +51,20 @@ export default function Home() {
     }
 
     return data;
+  }
+
+  // Tracks the active request so PAUSE can wait for it to finish.
+  async function trackedRequestJSON(url, options = {}) {
+    const request = requestJSON(url, options);
+    activeRequestRef.current = request;
+
+    try {
+      return await request;
+    } finally {
+      if (activeRequestRef.current === request) {
+        activeRequestRef.current = null;
+      }
+    }
   }
 
   async function loadProgress() {
@@ -85,7 +100,7 @@ export default function Home() {
 
   async function transferGeneratedBatch(jobId) {
     while (runningRef.current) {
-      const data = await requestJSON('/api/generate/queue', {
+      const data = await trackedRequestJSON('/api/generate/queue', {
         method: 'POST',
         body: JSON.stringify({ jobId })
       });
@@ -110,7 +125,7 @@ export default function Home() {
 
   async function checkGeneratedQueue(jobId) {
     while (runningRef.current) {
-      const data = await requestJSON('/api/queue/process', {
+      const data = await trackedRequestJSON('/api/queue/process', {
         method: 'POST',
         body: JSON.stringify({ jobId })
       });
@@ -163,7 +178,7 @@ export default function Home() {
     try {
       while (runningRef.current) {
         // Generate the next 5,000 codes.
-        const generatedData = await requestJSON(
+        const generatedData = await trackedRequestJSON(
           '/api/generate/process',
           {
             method: 'POST',
@@ -177,12 +192,12 @@ export default function Home() {
           updateJob(generatedData.job);
         }
 
-        // Transfer all newly generated codes into the queue.
+        // Transfer generated codes into the queue.
         const transferred = await transferGeneratedBatch(jobId);
 
         if (!runningRef.current || !transferred) break;
 
-        // Check the generated codes in batches of 500.
+        // Check generated codes in batches of 500.
         const checked = await checkGeneratedQueue(jobId);
 
         if (!runningRef.current || !checked) break;
@@ -201,7 +216,7 @@ export default function Home() {
   }
 
   async function startGeneration() {
-    if (loading || running || job?.status === 'completed') return;
+    if (loading || running || pausing || job?.status === 'completed') return;
 
     setLoading(true);
     setError('');
@@ -250,15 +265,25 @@ export default function Home() {
   }
 
   async function pauseJob() {
-    if (!jobRef.current || !runningRef.current) return;
+    if (!jobRef.current || !runningRef.current || pausing) return;
 
     const currentJob = jobRef.current;
 
-    // Stop the frontend loop from starting another operation.
+    // Stop the loop immediately so it cannot start another operation.
     runningRef.current = false;
     setRunning(false);
+    setPausing(true);
+    setError('');
 
     try {
+      // Wait for the current request to finish safely.
+      const activeRequest = activeRequestRef.current;
+
+      if (activeRequest) {
+        await activeRequest.catch(() => {});
+      }
+
+      // Now mark the job as paused.
       const data = await requestJSON('/api/generate/control', {
         method: 'PATCH',
         body: JSON.stringify({
@@ -270,13 +295,15 @@ export default function Home() {
       updateJob(data.job);
 
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Unable to pause generation safely.');
       await loadProgress();
+    } finally {
+      setPausing(false);
     }
   }
 
   async function resetGeneration() {
-    if (runningRef.current || loading) return;
+    if (runningRef.current || loading || pausing) return;
 
     if (jobRef.current && jobRef.current.status !== 'paused') {
       setError('Pause generation before resetting.');
@@ -443,7 +470,7 @@ export default function Home() {
 
         <button
           onClick={startGeneration}
-          disabled={loading || running || job?.status === 'completed'}
+          disabled={loading || running || pausing || job?.status === 'completed'}
           style={{
             ...buttonStyle,
             background: '#16a34a',
@@ -456,14 +483,14 @@ export default function Home() {
 
         <button
           onClick={pauseJob}
-          disabled={!running}
+          disabled={!running || pausing}
           style={{
             ...buttonStyle,
             background: '#dc2626',
             color: '#fff'
           }}
         >
-          PAUSE
+          {pausing ? 'WAITING FOR CURRENT BATCH...' : 'PAUSE'}
         </button>
 
         <button
@@ -471,6 +498,7 @@ export default function Home() {
           disabled={
             loading ||
             running ||
+            pausing ||
             !job ||
             job.status === 'completed'
           }
