@@ -7,7 +7,7 @@ const sql = neon(process.env.DATABASE_URL);
 const CHARS =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
-const CHUNK_SIZE = 500;
+const CHUNK_SIZE = 5000;
 
 function generateCode() {
   let code = 'T';
@@ -126,6 +126,7 @@ export async function POST(request) {
 
     return Response.json({
       success: true,
+      batchSize: CHUNK_SIZE,
       inserted:
         Number(updated[0].generated_count) -
         Number(job.generated_count),
