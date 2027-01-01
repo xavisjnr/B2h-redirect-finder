@@ -158,7 +158,8 @@ export async function POST(request) {
           OR q.generation_job_id = ${jobId}
         )
         AND (
-          q.source <> 'generated'
+          ${jobId}::BIGINT IS NULL
+          OR q.source <> 'generated'
           OR q.generation_job_id IS NULL
           OR EXISTS (
             SELECT 1
