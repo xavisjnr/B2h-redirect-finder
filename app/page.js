@@ -11,10 +11,6 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const [transferring, setTransferring] = useState(false);
-  const [transferMessage, setTransferMessage] = useState('');
-  const [transferError, setTransferError] = useState('');
-
   const [code, setCode] = useState('');
   const [checking, setChecking] = useState(false);
   const [checkResult, setCheckResult] = useState(null);
@@ -23,6 +19,10 @@ export default function Home() {
   const [history, setHistory] = useState([]);
   const [historyError, setHistoryError] = useState('');
   const [loadingHistory, setLoadingHistory] = useState(false);
+
+  const [automaticChecked, setAutomaticChecked] = useState(0);
+  const [automaticMatches, setAutomaticMatches] = useState(0);
+  const [automaticFailed, setAutomaticFailed] = useState(0);
 
   const runningRef = useRef(false);
   const jobRef = useRef(null);
@@ -83,6 +83,76 @@ export default function Home() {
     loadHistory();
   }, [loadHistory]);
 
+  async function transferGeneratedBatch(jobId) {
+    while (runningRef.current) {
+      const data = await requestJSON('/api/generate/queue', {
+        method: 'POST',
+        body: JSON.stringify({ jobId })
+      });
+
+      if (!runningRef.current || data.paused) {
+        return false;
+      }
+
+      if (data.done) {
+        return true;
+      }
+
+      if (Number(data.processed || 0) === 0) {
+        throw new Error(
+          'Generated code transfer made no progress.'
+        );
+      }
+    }
+
+    return false;
+  }
+
+  async function checkGeneratedQueue(jobId) {
+    while (runningRef.current) {
+      const data = await requestJSON('/api/queue/process', {
+        method: 'POST',
+        body: JSON.stringify({ jobId })
+      });
+
+      if (!runningRef.current) return false;
+
+      if (data.finished) {
+        return true;
+      }
+
+      const results = data.results || [];
+
+      if (!results.length) {
+        return true;
+      }
+
+      let batchMatches = 0;
+      let batchFailed = 0;
+
+      for (const item of results) {
+        if (!item.success || item.result === 'error') {
+          batchFailed++;
+          continue;
+        }
+
+        if (item.result === 'match') {
+          batchMatches++;
+        }
+      }
+
+      setAutomaticChecked(value => value + results.length);
+      setAutomaticMatches(value => value + batchMatches);
+      setAutomaticFailed(value => value + batchFailed);
+
+      if (batchMatches > 0) {
+        await loadHistory();
+      }
+    }
+
+    return false;
+  }
+
   async function processLoop(jobId) {
     if (runningRef.current) return;
 
@@ -92,39 +162,46 @@ export default function Home() {
 
     try {
       while (runningRef.current) {
-        let data;
-
-        try {
-          data = await requestJSON('/api/generate/process', {
+        // Generate the next 5,000 codes.
+        const generatedData = await requestJSON(
+          '/api/generate/process',
+          {
             method: 'POST',
             body: JSON.stringify({ jobId })
-          });
-        } catch (err) {
-          if (!runningRef.current) break;
-          throw err;
+          }
+        );
+
+        if (!runningRef.current) break;
+
+        if (generatedData.job) {
+          updateJob(generatedData.job);
         }
 
-        if (data.job) updateJob(data.job);
+        // Transfer all newly generated codes into the queue.
+        const transferred = await transferGeneratedBatch(jobId);
 
-        if (data.job?.status === 'paused' || data.completed) {
-          break;
-        }
+        if (!runningRef.current || !transferred) break;
 
-        await new Promise(resolve => setTimeout(resolve, 150));
+        // Check the generated codes in batches of 500.
+        const checked = await checkGeneratedQueue(jobId);
+
+        if (!runningRef.current || !checked) break;
       }
+
     } catch (err) {
       if (runningRef.current) {
-        setError(err.message);
+        setError(err.message || 'Automatic processing failed.');
       }
     } finally {
       runningRef.current = false;
       setRunning(false);
       await loadProgress();
+      await loadHistory();
     }
   }
 
   async function startGeneration() {
-    if (loading || running || transferring) return;
+    if (loading || running || job?.status === 'completed') return;
 
     setLoading(true);
     setError('');
@@ -159,7 +236,12 @@ export default function Home() {
         throw new Error('This job has already completed.');
       }
 
+      setAutomaticChecked(0);
+      setAutomaticMatches(0);
+      setAutomaticFailed(0);
+
       processLoop(currentJob.id);
+
     } catch (err) {
       setError(err.message);
     } finally {
@@ -172,6 +254,7 @@ export default function Home() {
 
     const currentJob = jobRef.current;
 
+    // Stop the frontend loop from starting another operation.
     runningRef.current = false;
     setRunning(false);
 
@@ -185,6 +268,7 @@ export default function Home() {
       });
 
       updateJob(data.job);
+
     } catch (err) {
       setError(err.message);
       await loadProgress();
@@ -192,7 +276,7 @@ export default function Home() {
   }
 
   async function resetGeneration() {
-    if (runningRef.current || loading || transferring) return;
+    if (runningRef.current || loading) return;
 
     if (jobRef.current && jobRef.current.status !== 'paused') {
       setError('Pause generation before resetting.');
@@ -200,7 +284,7 @@ export default function Home() {
     }
 
     const confirmed = window.confirm(
-      'Start a fresh generation session? Previously generated codes will remain saved in Neon.'
+      'Start a fresh generation session? Previously generated codes and saved matches will remain in Neon.'
     );
 
     if (!confirmed) return;
@@ -215,89 +299,15 @@ export default function Home() {
       });
 
       updateJob(data.job);
-      setTransferMessage('');
-      setTransferError('');
+
+      setAutomaticChecked(0);
+      setAutomaticMatches(0);
+      setAutomaticFailed(0);
+
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
-    }
-  }
-
-  async function transferGeneratedCodes() {
-    const currentJob = jobRef.current;
-
-    if (!currentJob?.id) {
-      setTransferError('There is no generation job to transfer.');
-      return;
-    }
-
-    if (Number(currentJob.generated_count || 0) === 0) {
-      setTransferError('No generated codes are available to transfer.');
-      return;
-    }
-
-    if (runningRef.current || running) {
-      setTransferError('Pause generation before transferring its codes.');
-      return;
-    }
-
-    if (transferring) return;
-
-    const confirmed = window.confirm(
-      `Send ${Number(currentJob.generated_count).toLocaleString()} generated codes from this job to the Check Section queue? Existing queue codes will be skipped. Checking will not start automatically.`
-    );
-
-    if (!confirmed) return;
-
-    setTransferring(true);
-    setTransferMessage('Preparing generated codes for transfer...');
-    setTransferError('');
-
-    let offset = 0;
-    let totalSaved = 0;
-    let totalDuplicates = 0;
-
-    try {
-      let done = false;
-
-      while (!done) {
-        const data = await requestJSON('/api/generate/queue', {
-          method: 'POST',
-          body: JSON.stringify({
-            jobId: currentJob.id,
-            offset
-          })
-        });
-
-        totalSaved += Number(data.saved || 0);
-        totalDuplicates += Number(data.duplicates || 0);
-
-        offset = Number(data.nextOffset || offset);
-        done = Boolean(data.done);
-
-        setTransferMessage(
-          `Transferring... ${offset.toLocaleString()} codes processed. ${totalSaved.toLocaleString()} added and ${totalDuplicates.toLocaleString()} duplicates skipped.`
-        );
-
-        if (!done && Number(data.processed || 0) === 0) {
-          throw new Error(
-            'Transfer stopped because no additional generated codes were found.'
-          );
-        }
-      }
-
-      setTransferMessage(
-        `Transfer complete. ${totalSaved.toLocaleString()} codes added to the Check Section queue. ${totalDuplicates.toLocaleString()} duplicates skipped. You can start checking from the Check Queue when ready.`
-      );
-
-    } catch (err) {
-      setTransferError(err.message || 'Unable to transfer generated codes.');
-      setTransferMessage(
-        `${totalSaved.toLocaleString()} codes were added before the transfer stopped. You can safely run the transfer again; existing queue codes will be skipped.`
-      );
-    } finally {
-      setTransferring(false);
     }
   }
 
@@ -426,14 +436,14 @@ export default function Home() {
         </h1>
 
         <p style={{ color: '#9ca3af' }}>
-          Batch size: 500 codes
+          Generation batch: 5,000 codes
         </p>
 
         <p>Job ID: {job?.id || 'Not created'}</p>
 
         <button
           onClick={startGeneration}
-          disabled={loading || running || transferring || job?.status === 'completed'}
+          disabled={loading || running || job?.status === 'completed'}
           style={{
             ...buttonStyle,
             background: '#16a34a',
@@ -446,7 +456,7 @@ export default function Home() {
 
         <button
           onClick={pauseJob}
-          disabled={!running || transferring}
+          disabled={!running}
           style={{
             ...buttonStyle,
             background: '#dc2626',
@@ -458,7 +468,12 @@ export default function Home() {
 
         <button
           onClick={resetGeneration}
-          disabled={loading || running || transferring || !job || job.status === 'completed'}
+          disabled={
+            loading ||
+            running ||
+            !job ||
+            job.status === 'completed'
+          }
           style={{
             ...buttonStyle,
             background: '#d97706',
@@ -470,7 +485,7 @@ export default function Home() {
 
         <button
           onClick={loadProgress}
-          disabled={loading || transferring}
+          disabled={loading}
           style={{
             ...buttonStyle,
             background: '#374151',
@@ -480,73 +495,47 @@ export default function Home() {
           REFRESH
         </button>
 
+        {error && (
+          <p style={{ color: '#f87171' }}>{error}</p>
+        )}
+
         <div style={{
           borderTop: '1px solid #374151',
           marginTop: 20,
           paddingTop: 15
         }}>
-          <h3>Send Generated Codes to Check Section</h3>
+          <h3>Automatic Processing</h3>
 
           <p style={{ color: '#9ca3af' }}>
-            Transfer the codes from this generation job into the shared
-            Check Queue. Existing codes are skipped. This action does not
-            start checking.
+            Generated codes are automatically transferred to the
+            Check Queue and checked against the B2H endpoint.
           </p>
 
-          <button
-            onClick={transferGeneratedCodes}
-            disabled={
-              !job ||
-              generated === 0 ||
-              running ||
-              loading ||
-              transferring
-            }
-            style={{
-              ...buttonStyle,
-              width: '100%',
-              background: transferring ? '#4b5563' : '#2563eb',
-              color: '#fff',
-              fontWeight: 'bold',
-              cursor: transferring ? 'wait' : 'pointer'
-            }}
-          >
-            {transferring
-              ? 'TRANSFERRING CODES...'
-              : 'SEND GENERATED CODES TO CHECK QUEUE'}
-          </button>
+          <p style={{ color: '#9ca3af' }}>
+            Checked this session: {automaticChecked.toLocaleString()}
+          </p>
 
-          {transferMessage && (
-            <p style={{
-              color: '#4ade80',
-              marginTop: 12,
-              overflowWrap: 'anywhere'
-            }}>
-              {transferMessage}
-            </p>
-          )}
+          <p style={{ color: '#4ade80' }}>
+            Matches found: {automaticMatches.toLocaleString()}
+          </p>
 
-          {transferError && (
-            <p style={{
-              color: '#f87171',
-              marginTop: 12,
-              overflowWrap: 'anywhere'
-            }}>
-              {transferError}
-            </p>
-          )}
+          <p style={{ color: '#f87171' }}>
+            Failed checks: {automaticFailed.toLocaleString()}
+          </p>
+
+          <p style={{ color: running ? '#4ade80' : '#9ca3af' }}>
+            {running
+              ? 'GENERATION, TRANSFER AND CHECKING ACTIVE'
+              : 'AUTOMATIC PROCESSING STOPPED'}
+          </p>
         </div>
-
-        {error && (
-          <p style={{ color: '#f87171' }}>{error}</p>
-        )}
       </section>
 
       <section style={sectionStyle}>
         <h3>Check Section</h3>
 
         <p style={{ color: '#9ca3af' }}>
-          Enter a code to check its redirect.
+          Enter a code to check its redirect manually.
         </p>
 
         <form onSubmit={checkCode}>
@@ -671,7 +660,7 @@ export default function Home() {
       </section>
 
       <p style={{ color: '#fbbf24', marginTop: 20 }}>
-        Generated test codes are stored separately in Neon.
+        Generated codes and checking records are stored in Neon.
       </p>
 
       <AccountControls />
