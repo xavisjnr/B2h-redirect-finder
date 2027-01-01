@@ -1,4 +1,3 @@
-
 import { neon } from '@neondatabase/serverless';
 
 const sql = neon(process.env.DATABASE_URL);
@@ -31,14 +30,17 @@ export async function POST(request) {
       );
     }
 
-    if (jobs[0].status !== 'running') {
+    const status = jobs[0].status;
+
+    if (!['running', 'pausing'].includes(status)) {
       return Response.json({
         success: true,
         jobId,
         saved: 0,
         processed: 0,
-        done: false,
-        paused: true
+        done: status === 'paused',
+        paused: status === 'paused',
+        status
       });
     }
 
@@ -70,7 +72,7 @@ export async function POST(request) {
           SELECT 1
           FROM generation_jobs j
           WHERE j.id = ${jobId}
-            AND j.status = 'running'
+            AND j.status IN ('running', 'pausing')
         )
         ON CONFLICT (code) DO NOTHING
         RETURNING code
@@ -80,21 +82,30 @@ export async function POST(request) {
         (SELECT COUNT(*) FROM inserted)::INTEGER AS saved
     `;
 
-    const processed = Number(result[0].processed);
-    const saved = Number(result[0].saved);
+    const processed = Number(result[0].processed || 0);
+    const saved = Number(result[0].saved || 0);
 
     const remaining = await sql`
-      SELECT EXISTS (
-        SELECT 1
-        FROM generation_job_codes g
-        WHERE g.job_id = ${jobId}
-          AND NOT EXISTS (
-            SELECT 1
-            FROM code_queue q
-            WHERE q.code = g.code
-          )
-      ) AS has_more
+      SELECT
+        EXISTS (
+          SELECT 1
+          FROM generation_job_codes g
+          WHERE g.job_id = ${jobId}
+            AND NOT EXISTS (
+              SELECT 1
+              FROM code_queue q
+              WHERE q.code = g.code
+            )
+        ) AS has_more,
+
+        (
+          SELECT status
+          FROM generation_jobs
+          WHERE id = ${jobId}
+        ) AS current_status
     `;
+
+    const currentStatus = remaining[0].current_status;
 
     return Response.json({
       success: true,
@@ -102,7 +113,9 @@ export async function POST(request) {
       processed,
       saved,
       duplicates: processed - saved,
-      done: !remaining[0].has_more
+      done: !remaining[0].has_more,
+      paused: currentStatus === 'paused',
+      status: currentStatus
     });
 
   } catch (error) {
