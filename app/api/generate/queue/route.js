@@ -36,7 +36,6 @@ export async function POST(request) {
         success: true,
         jobId,
         saved: 0,
-        duplicates: 0,
         processed: 0,
         done: false,
         paused: true
@@ -57,9 +56,22 @@ export async function POST(request) {
         LIMIT ${TRANSFER_SIZE}
       ),
       inserted AS (
-        INSERT INTO code_queue (code, source)
-        SELECT code, 'generated'
-        FROM candidates
+        INSERT INTO code_queue (
+          code,
+          source,
+          generation_job_id
+        )
+        SELECT
+          c.code,
+          'generated',
+          ${jobId}
+        FROM candidates c
+        WHERE EXISTS (
+          SELECT 1
+          FROM generation_jobs j
+          WHERE j.id = ${jobId}
+            AND j.status = 'running'
+        )
         ON CONFLICT (code) DO NOTHING
         RETURNING code
       )
