@@ -3,8 +3,8 @@ import { neon } from '@neondatabase/serverless';
 
 const sql = neon(process.env.DATABASE_URL);
 
-const BATCH_SIZE = 100;
-const CONCURRENCY = 10;
+const BATCH_SIZE = 500;
+const CONCURRENCY = 100;
 
 const headers = {
   'Cache-Control': 'no-store'
