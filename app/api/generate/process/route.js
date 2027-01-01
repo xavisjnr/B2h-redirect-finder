@@ -1,4 +1,3 @@
-
 import { neon } from '@neondatabase/serverless';
 import { randomInt, randomUUID } from 'node:crypto';
 
@@ -114,12 +113,13 @@ export async function POST(request) {
           locked_until = NULL
       WHERE id = ${jobId}
         AND lock_token = ${token}
+        AND status IN ('pending', 'running')
       RETURNING id, target_count, generated_count, status
     `;
 
     if (!updated.length) {
       return Response.json(
-        { error: 'Job changed while processing' },
+        { error: 'Job changed while processing. Please refresh and resume if necessary.' },
         { status: 409 }
       );
     }
