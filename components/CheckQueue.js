@@ -53,11 +53,7 @@ export default function CheckQueue({ onMatchFound }) {
     setChecked(0);
     setMatches(0);
     setFailed(0);
-
-    const initialCount = queue.length;
-    setTotal(initialCount);
-
-    let batchCount = 0;
+    setTotal(queue.length);
 
     try {
       while (runningRef.current) {
@@ -70,30 +66,6 @@ export default function CheckQueue({ onMatchFound }) {
         const data = await response.json();
 
         if (!response.ok) {
-          if (data.code) {
-            setFailed(value => value + 1);
-            setChecked(value => value + 1);
-
-            setQueue(current =>
-              current.filter(item => item.code !== data.code)
-            );
-
-            batchCount++;
-
-            if (batchCount >= 10) {
-              await loadQueue();
-              batchCount = 0;
-            }
-
-            if (runningRef.current) {
-              await new Promise(resolve =>
-                setTimeout(resolve, 500)
-              );
-            }
-
-            continue;
-          }
-
           throw new Error(
             data.error || 'Queue checking failed.'
           );
@@ -104,40 +76,74 @@ export default function CheckQueue({ onMatchFound }) {
           break;
         }
 
-        setChecked(value => value + 1);
+        const results = data.results || [];
 
-        if (data.result === 'match') {
-          setMatches(value => value + 1);
+        if (!results.length) {
+          setMessage('No codes were returned in this batch.');
+          break;
+        }
 
-          if (typeof onMatchFound === 'function') {
-            await onMatchFound(data);
+        let batchMatches = 0;
+        let batchFailed = 0;
+
+        for (const item of results) {
+          if (!item.success || item.result === 'error') {
+            batchFailed++;
+            continue;
+          }
+
+          if (item.result === 'match') {
+            batchMatches++;
+
+            if (typeof onMatchFound === 'function') {
+              try {
+                await onMatchFound(item);
+              } catch (callbackError) {
+                console.error(
+                  'Match history refresh failed:',
+                  callbackError
+                );
+              }
+            }
           }
         }
 
+        setChecked(value => value + results.length);
+        setMatches(value => value + batchMatches);
+        setFailed(value => value + batchFailed);
+
+        const completedCodes = new Set(
+          results.map(item => item.code)
+        );
+
         setQueue(current =>
-          current.filter(item => item.code !== data.code)
+          current.filter(
+            item => !completedCodes.has(item.code)
+          )
         );
 
-        batchCount++;
+        setMessage(
+          `Checked ${results.length} codes in this batch.`
+        );
 
-        if (batchCount >= 10) {
-          await loadQueue();
-          batchCount = 0;
+        await loadQueue();
+
+        if (results.length < 100) {
+          setMessage('All available pending codes have been checked.');
+          break;
         }
-
-        await new Promise(resolve =>
-          setTimeout(resolve, 500)
-        );
       }
 
       if (!runningRef.current) {
         setMessage(
-          'Checking paused. The current request has finished.'
+          'Checking paused. The current batch has finished.'
         );
       }
+
     } catch (err) {
       setError(err.message || 'Queue checking failed.');
       setMessage('Checking stopped because of an error.');
+
     } finally {
       runningRef.current = false;
       setRunning(false);
@@ -152,7 +158,7 @@ export default function CheckQueue({ onMatchFound }) {
     runningRef.current = false;
     setPausing(true);
     setMessage(
-      'Pause requested. Finishing the current code...'
+      'Pause requested. Finishing the current batch...'
     );
   }
 
@@ -179,7 +185,10 @@ export default function CheckQueue({ onMatchFound }) {
   }, []);
 
   const progress = total > 0
-    ? Math.min(100, Math.round((checked / total) * 100))
+    ? Math.min(
+        100,
+        Math.round((checked / total) * 100)
+      )
     : 0;
 
   return (
@@ -253,9 +262,10 @@ export default function CheckQueue({ onMatchFound }) {
           background: '#16a34a',
           color: '#fff',
           fontWeight: 'bold',
-          opacity: running || loading || queue.length === 0
-            ? 0.5
-            : 1
+          opacity:
+            running || loading || queue.length === 0
+              ? 0.5
+              : 1
         }}
       >
         START CHECKING
@@ -331,6 +341,7 @@ export default function CheckQueue({ onMatchFound }) {
               }}
             >
               <span>{item.code}</span>
+
               <span style={{
                 color: '#9ca3af',
                 fontSize: 12
