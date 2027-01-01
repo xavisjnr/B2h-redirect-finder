@@ -3,30 +3,25 @@ import { neon } from '@neondatabase/serverless';
 
 const sql = neon(process.env.DATABASE_URL);
 
+const TRANSFER_SIZE = 500;
+
 export async function POST(request) {
   try {
     const body = await request.json();
-
     const jobId = Number(body.jobId);
-    const offset = Number(body.offset || 0);
-    const limit = 500;
 
-    if (
-      !Number.isSafeInteger(jobId) ||
-      jobId <= 0 ||
-      !Number.isSafeInteger(offset) ||
-      offset < 0
-    ) {
+    if (!Number.isSafeInteger(jobId) || jobId < 1) {
       return Response.json(
-        { error: 'Invalid generation job or transfer position.' },
+        { error: 'Invalid generation job.' },
         { status: 400 }
       );
     }
 
     const jobs = await sql`
-      SELECT id
+      SELECT id, status
       FROM generation_jobs
       WHERE id = ${jobId}
+      LIMIT 1
     `;
 
     if (!jobs.length) {
@@ -36,47 +31,55 @@ export async function POST(request) {
       );
     }
 
+    if (jobs[0].status !== 'running') {
+      return Response.json({
+        success: true,
+        jobId,
+        saved: 0,
+        duplicates: 0,
+        processed: 0,
+        done: false,
+        paused: true
+      });
+    }
+
     const result = await sql`
-      WITH source_codes AS (
-        SELECT id, code
-        FROM generation_job_codes
-        WHERE job_id = ${jobId}
-        ORDER BY id ASC
-        LIMIT ${limit}
-        OFFSET ${offset}
+      WITH candidates AS (
+        SELECT g.id, g.code
+        FROM generation_job_codes g
+        WHERE g.job_id = ${jobId}
+          AND NOT EXISTS (
+            SELECT 1
+            FROM code_queue q
+            WHERE q.code = g.code
+          )
+        ORDER BY g.id ASC
+        LIMIT ${TRANSFER_SIZE}
       ),
       inserted AS (
         INSERT INTO code_queue (code, source)
         SELECT code, 'generated'
-        FROM source_codes
+        FROM candidates
         ON CONFLICT (code) DO NOTHING
         RETURNING code
       )
       SELECT
-        (SELECT COUNT(*) FROM source_codes)::INTEGER AS total,
+        (SELECT COUNT(*) FROM candidates)::INTEGER AS processed,
         (SELECT COUNT(*) FROM inserted)::INTEGER AS saved
     `;
 
-    const total = Number(result[0].total);
+    const processed = Number(result[0].processed);
     const saved = Number(result[0].saved);
-    const duplicates = total - saved;
-
-    const nextOffset = offset + total;
 
     const remaining = await sql`
       SELECT EXISTS (
         SELECT 1
-        FROM generation_job_codes
-        WHERE job_id = ${jobId}
-          AND id > (
-            SELECT COALESCE(MAX(id), 0)
-            FROM (
-              SELECT id
-              FROM generation_job_codes
-              WHERE job_id = ${jobId}
-              ORDER BY id ASC
-              LIMIT ${nextOffset}
-            ) transferred
+        FROM generation_job_codes g
+        WHERE g.job_id = ${jobId}
+          AND NOT EXISTS (
+            SELECT 1
+            FROM code_queue q
+            WHERE q.code = g.code
           )
       ) AS has_more
     `;
@@ -84,10 +87,9 @@ export async function POST(request) {
     return Response.json({
       success: true,
       jobId,
+      processed,
       saved,
-      duplicates,
-      processed: total,
-      nextOffset,
+      duplicates: processed - saved,
       done: !remaining[0].has_more
     });
 
@@ -95,7 +97,9 @@ export async function POST(request) {
     console.error('Generated code transfer error:', error);
 
     return Response.json(
-      { error: 'Unable to transfer generated codes to the Check Queue.' },
+      {
+        error: 'Unable to transfer generated codes to the Check Queue.'
+      },
       { status: 500 }
     );
   }
