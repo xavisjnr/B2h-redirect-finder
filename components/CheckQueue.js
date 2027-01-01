@@ -1,4 +1,3 @@
-
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
@@ -128,10 +127,8 @@ export default function CheckQueue({ onMatchFound }) {
 
         await loadQueue();
 
-        if (results.length < 100) {
-          setMessage('All available pending codes have been checked.');
-          break;
-        }
+        // The server determines when all pending codes are finished.
+        // No fixed result-count threshold is needed.
       }
 
       if (!runningRef.current) {
