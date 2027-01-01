@@ -1,4 +1,3 @@
-
 import { neon } from '@neondatabase/serverless';
 
 const sql = neon(process.env.DATABASE_URL);
@@ -141,6 +140,8 @@ export async function POST(request) {
       // Empty request body is allowed for manual queue checking.
     }
 
+    // Claim pending codes and recover stale processing codes.
+    // Manual checks without a jobId retain their existing behaviour.
     const claimed = await sql`
       WITH candidates AS (
         SELECT q.id
@@ -165,7 +166,7 @@ export async function POST(request) {
             SELECT 1
             FROM generation_jobs j
             WHERE j.id = q.generation_job_id
-              AND j.status = 'running'
+              AND j.status IN ('running', 'pausing')
           )
         )
         ORDER BY q.created_at ASC
@@ -181,14 +182,6 @@ export async function POST(request) {
       RETURNING q.id, q.code, q.source
     `;
 
-    if (!claimed.length) {
-      return Response.json({
-        success: true,
-        finished: true,
-        results: []
-      }, { headers });
-    }
-
     const results = new Array(claimed.length);
     let nextIndex = 0;
 
@@ -202,19 +195,60 @@ export async function POST(request) {
       }
     }
 
-    await Promise.all(
-      Array.from(
-        {
-          length: Math.min(CONCURRENCY, claimed.length)
-        },
-        () => worker()
+    if (claimed.length > 0) {
+      await Promise.all(
+        Array.from(
+          {
+            length: Math.min(CONCURRENCY, claimed.length)
+          },
+          () => worker()
+        )
+      );
+    }
+
+    // Check the real remaining workload.
+    // Other workers may still be processing rows that were not
+    // available to this request because of SKIP LOCKED.
+    const remaining = await sql`
+      SELECT
+        COUNT(*) FILTER (
+          WHERE status = 'pending'
+        )::INTEGER AS pending,
+
+        COUNT(*) FILTER (
+          WHERE status = 'processing'
+        )::INTEGER AS processing
+
+      FROM code_queue
+      WHERE (
+        ${jobId}::BIGINT IS NULL
+        OR generation_job_id = ${jobId}
       )
-    );
+      AND (
+        ${jobId}::BIGINT IS NULL
+        OR source <> 'generated'
+        OR generation_job_id IS NULL
+        OR EXISTS (
+          SELECT 1
+          FROM generation_jobs j
+          WHERE j.id = code_queue.generation_job_id
+            AND j.status IN ('running', 'pausing')
+        )
+      )
+    `;
+
+    const pendingCount = Number(remaining[0].pending || 0);
+    const processingCount = Number(remaining[0].processing || 0);
+
+    const finished =
+      pendingCount === 0 && processingCount === 0;
 
     return Response.json({
       success: true,
-      finished: false,
+      finished,
       batchSize: claimed.length,
+      pendingCount,
+      processingCount,
       results
     }, { headers });
 
