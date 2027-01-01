@@ -120,8 +120,27 @@ async function checkCode(item) {
   }
 }
 
-export async function POST() {
+export async function POST(request) {
   try {
+    let jobId = null;
+
+    try {
+      const body = await request.json();
+
+      if (body.jobId !== undefined && body.jobId !== null) {
+        jobId = Number(body.jobId);
+
+        if (!Number.isSafeInteger(jobId) || jobId < 1) {
+          return Response.json(
+            { error: 'Invalid generation job ID.' },
+            { status: 400, headers }
+          );
+        }
+      }
+    } catch {
+      // Empty request body is allowed for manual queue checking.
+    }
+
     const claimed = await sql`
       WITH candidates AS (
         SELECT q.id
@@ -133,6 +152,10 @@ export async function POST() {
             AND q.processing_started_at <
                 NOW() - INTERVAL '5 minutes'
           )
+        )
+        AND (
+          ${jobId}::BIGINT IS NULL
+          OR q.generation_job_id = ${jobId}
         )
         AND (
           q.source <> 'generated'
@@ -154,11 +177,7 @@ export async function POST() {
           last_error = NULL
       FROM candidates
       WHERE q.id = candidates.id
-      RETURNING
-        q.id,
-        q.code,
-        q.source,
-        q.generation_job_id
+      RETURNING q.id, q.code, q.source
     `;
 
     if (!claimed.length) {
