@@ -3,50 +3,15 @@ import { neon } from '@neondatabase/serverless';
 
 const sql = neon(process.env.DATABASE_URL);
 
+const BATCH_SIZE = 100;
+const CONCURRENCY = 10;
+
 const headers = {
   'Cache-Control': 'no-store'
 };
 
-export async function POST() {
-  let claimedCode = null;
-
+async function checkCode(item) {
   try {
-    // Claim one pending code safely.
-    // Recover processing items that have been stuck for over 2 minutes.
-    const claimed = await sql`
-      WITH candidate AS (
-        SELECT id
-        FROM code_queue
-        WHERE status = 'pending'
-           OR (
-             status = 'processing'
-             AND processing_started_at <
-                 NOW() - INTERVAL '2 minutes'
-           )
-        ORDER BY created_at ASC
-        LIMIT 1
-        FOR UPDATE SKIP LOCKED
-      )
-      UPDATE code_queue AS q
-      SET status = 'processing',
-          processing_started_at = NOW(),
-          last_error = NULL
-      FROM candidate
-      WHERE q.id = candidate.id
-      RETURNING q.id, q.code, q.source
-    `;
-
-    if (!claimed.length) {
-      return Response.json({
-        success: true,
-        finished: true,
-        message: 'No pending codes remain.'
-      }, { headers });
-    }
-
-    const item = claimed[0];
-    claimedCode = item.code;
-
     const response = await fetch(
       `https://b2h.to/${item.code}`,
       {
@@ -93,66 +58,138 @@ export async function POST() {
       WHERE id = ${item.id}
     `;
 
-    await sql`
-      INSERT INTO activity_logs (event_type, code, details)
-      VALUES (
-        ${destination ? 'match' : 'checked'},
-        ${item.code},
-        ${
-          destination
-            ? 'Redirect matched 28aff.com. Source: ' + item.source
-            : 'No matching redirect. Source: ' + item.source
-        }
+    try {
+      await sql`
+        INSERT INTO activity_logs (event_type, code, details)
+        VALUES (
+          ${destination ? 'match' : 'checked'},
+          ${item.code},
+          ${
+            destination
+              ? 'Redirect matched 28aff.com. Source: ' + item.source
+              : 'No matching redirect. Source: ' + item.source
+          }
+        )
+      `;
+    } catch (logError) {
+      console.error('Activity log error:', logError);
+    }
+
+    return {
+      code: item.code,
+      source: item.source,
+      result,
+      destination,
+      success: true
+    };
+
+  } catch (error) {
+    const message = String(
+      error.message || 'Check failed'
+    ).slice(0, 500);
+
+    try {
+      await sql`
+        UPDATE code_queue
+        SET status = 'failed',
+            processed_at = NOW(),
+            checked_at = NOW(),
+            processing_started_at = NULL,
+            last_result = 'error',
+            last_error = ${message}
+        WHERE id = ${item.id}
+          AND status = 'processing'
+      `;
+
+      await sql`
+        INSERT INTO activity_logs (event_type, code, details)
+        VALUES ('failed', ${item.code}, ${message})
+      `;
+    } catch (saveError) {
+      console.error('Unable to save failed code:', saveError);
+    }
+
+    return {
+      code: item.code,
+      source: item.source,
+      result: 'error',
+      error: message,
+      success: false
+    };
+  }
+}
+
+export async function POST() {
+  try {
+    const claimed = await sql`
+      WITH candidates AS (
+        SELECT id
+        FROM code_queue
+        WHERE status = 'pending'
+           OR (
+             status = 'processing'
+             AND processing_started_at <
+                 NOW() - INTERVAL '5 minutes'
+           )
+        ORDER BY created_at ASC
+        LIMIT ${BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
       )
+      UPDATE code_queue AS q
+      SET status = 'processing',
+          processing_started_at = NOW(),
+          last_error = NULL
+      FROM candidates
+      WHERE q.id = candidates.id
+      RETURNING q.id, q.code, q.source
     `;
+
+    if (!claimed.length) {
+      return Response.json({
+        success: true,
+        finished: true,
+        results: []
+      }, { headers });
+    }
+
+    const results = new Array(claimed.length);
+    let nextIndex = 0;
+
+    async function worker() {
+      while (true) {
+        const index = nextIndex++;
+
+        if (index >= claimed.length) return;
+
+        results[index] = await checkCode(claimed[index]);
+      }
+    }
+
+    await Promise.all(
+      Array.from(
+        {
+          length: Math.min(CONCURRENCY, claimed.length)
+        },
+        () => worker()
+      )
+    );
 
     return Response.json({
       success: true,
       finished: false,
-      code: item.code,
-      source: item.source,
-      result,
-      destination
+      batchSize: claimed.length,
+      results
     }, { headers });
 
   } catch (error) {
-    console.error('Queue processing error:', error);
+    console.error('Queue batch processing error:', error);
 
-    if (claimedCode) {
-      try {
-        await sql`
-          UPDATE code_queue
-          SET status = 'failed',
-              processed_at = NOW(),
-              checked_at = NOW(),
-              processing_started_at = NULL,
-              last_result = 'error',
-              last_error = ${
-                String(error.message || 'Check failed').slice(0, 500)
-              }
-          WHERE code = ${claimedCode}
-            AND status = 'processing'
-        `;
-
-        await sql`
-          INSERT INTO activity_logs (event_type, code, details)
-          VALUES (
-            'failed',
-            ${claimedCode},
-            ${String(error.message || 'Check failed').slice(0, 500)}
-          )
-        `;
-      } catch (saveError) {
-        console.error(
-          'Unable to save failed queue item:',
-          saveError
-        );
-      }
-    }
-
-    return Response.json({
-      error: 'Unable to process the next code',
-      code: claimedCode
-    }, { status: 500, headers });
+    return Response.json(
+      {
+        success: false,
+        error: 'Unable to process the next batch'
+      },
+      { status: 500, headers }
+    );
   }
 }
